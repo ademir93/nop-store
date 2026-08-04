@@ -1,0 +1,38 @@
+# nopCommerce web app — one container per environment.
+# Driven entirely by env vars set by deploy.sh:
+#   NOP_ENV                 -> dev | prod   (used for image tag + container name)
+#   NOP_PORT                -> host port    (5502 for dev, 5501 for prod)
+#   ASPNETCORE_ENVIRONMENT  -> Development | Production
+#
+# Volumes are namespaced by the compose project name (-p nop-<env>), so dev and
+# prod keep completely separate App_Data (this is where nopCommerce stores its
+# connection string + install state), Plugins and uploaded images. That is what
+# gives each environment its own database on the shared SQL Server.
+services:
+  app:
+    build:
+      context: ..            # repo root — the Dockerfile does `COPY ./src ./`
+      dockerfile: Dockerfile
+    image: "nop-store:${NOP_ENV}"
+    container_name: "nop-${NOP_ENV}"
+    restart: unless-stopped
+    ports:
+      - "${NOP_PORT}:80"
+    environment:
+      ASPNETCORE_ENVIRONMENT: "${ASPNETCORE_ENVIRONMENT}"
+    volumes:
+      - app_data:/app/App_Data
+      - app_plugins:/app/Plugins
+      - app_images:/app/wwwroot/images
+    networks:
+      - nopnet
+
+volumes:
+  app_data:
+  app_plugins:
+  app_images:
+
+networks:
+  nopnet:
+    external: true
+    name: nopnet

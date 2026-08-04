@@ -1,0 +1,24 @@
+name: Deploy Dev
+
+# Fires whenever something lands on `dev` — including a merged pull request,
+# which GitHub records as a push to the base branch.
+on:
+  push:
+    branches: [dev]
+
+# Never run two dev deploys at once; cancel an in-flight one if a newer merge lands.
+concurrency:
+  group: deploy-dev
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: [self-hosted, linux]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Deploy dev on port 5502
+        run: ./deploy/deploy.sh dev
+        env:
+          SA_PASSWORD: ${{ secrets.MSSQL_SA_PASSWORD }}

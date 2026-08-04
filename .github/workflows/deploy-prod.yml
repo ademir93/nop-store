@@ -1,0 +1,24 @@
+name: Deploy Prod
+
+# Fires whenever something lands on `main` — including a merged pull request,
+# which GitHub records as a push to the base branch.
+on:
+  push:
+    branches: [main]
+
+# Never run two prod deploys at once; cancel an in-flight one if a newer merge lands.
+concurrency:
+  group: deploy-prod
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: [self-hosted, linux]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Deploy prod on port 5501
+        run: ./deploy/deploy.sh prod
+        env:
+          SA_PASSWORD: ${{ secrets.MSSQL_SA_PASSWORD }}
