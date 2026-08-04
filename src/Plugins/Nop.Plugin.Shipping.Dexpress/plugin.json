@@ -1,0 +1,11 @@
+{
+  "Group": "Dexpress Shipping",
+  "FriendlyName": "Dexpress",
+  "SystemName": "Shipping.Dexpress",
+  "Version": "4.90.0",
+  "SupportedVersions": [ "4.90" ],
+  "Author": "Demir Agovic",
+  "DisplayOrder": 1,
+  "FileName": "Nop.Plugin.Shipping.Dexpress.dll",
+  "Description": "Dexpress Shipping Method"
+}
