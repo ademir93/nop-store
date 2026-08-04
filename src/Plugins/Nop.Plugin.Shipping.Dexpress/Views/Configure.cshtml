@@ -84,6 +84,96 @@
                     </div>
                 </div>
                 <div class="form-group row">
+                    <div class="col-md-3">
+                        <nop-label asp-for="SenderName"/>
+                    </div>
+                    <div class="col-md-9">
+                        <nop-editor asp-for="SenderName"/>
+                        <span asp-validation-for="SenderName"></span>
+                    </div>
+                </div>
+                <div class="form-group row">
+                    <div class="col-md-3">
+                        <nop-label asp-for="SenderAddress"/>
+                    </div>
+                    <div class="col-md-9">
+                        <nop-editor asp-for="SenderAddress"/>
+                        <span asp-validation-for="SenderAddress"></span>
+                    </div>
+                </div>
+                <div class="form-group row">
+                    <div class="col-md-3">
+                        <nop-label asp-for="SenderAddressNum"/>
+                    </div>
+                    <div class="col-md-9">
+                        <nop-editor asp-for="SenderAddressNum"/>
+                        <span asp-validation-for="SenderAddressNum"></span>
+                    </div>
+                </div>
+                <div class="form-group row">
+                    <div class="col-md-3">
+                        <nop-label asp-for="SenderTownId"/>
+                    </div>
+                    <div class="col-md-9">
+                        <nop-editor asp-for="SenderTownId"/>
+                        <span asp-validation-for="SenderTownId"></span>
+                    </div>
+                </div>
+                <div class="form-group row">
+                    <div class="col-md-3">
+                        <nop-label asp-for="SenderContactName"/>
+                    </div>
+                    <div class="col-md-9">
+                        <nop-editor asp-for="SenderContactName"/>
+                        <span asp-validation-for="SenderContactName"></span>
+                    </div>
+                </div>
+                <div class="form-group row">
+                    <div class="col-md-3">
+                        <nop-label asp-for="SenderContactPhone"/>
+                    </div>
+                    <div class="col-md-9">
+                        <nop-editor asp-for="SenderContactPhone"/>
+                        <span asp-validation-for="SenderContactPhone"></span>
+                    </div>
+                </div>
+                <div class="form-group row">
+                    <div class="col-md-3">
+                        <nop-label asp-for="DeliveryTypeId"/>
+                    </div>
+                    <div class="col-md-9">
+                        <nop-editor asp-for="DeliveryTypeId"/>
+                        <span asp-validation-for="DeliveryTypeId"></span>
+                    </div>
+                </div>
+                <div class="form-group row">
+                    <div class="col-md-3">
+                        <nop-label asp-for="PaymentBy"/>
+                    </div>
+                    <div class="col-md-9">
+                        <nop-editor asp-for="PaymentBy"/>
+                        <span asp-validation-for="PaymentBy"></span>
+                    </div>
+                </div>
+                <div class="form-group row">
+                    <div class="col-md-3">
+                        <nop-label asp-for="PaymentType"/>
+                    </div>
+                    <div class="col-md-9">
+                        <nop-editor asp-for="PaymentType"/>
+                        <span asp-validation-for="PaymentType"></span>
+                    </div>
+                </div>
+                <div class="form-group row">
+                    <div class="col-md-3">
+                        <nop-label asp-for="BuyOutAccount"/>
+                    </div>
+                    <div class="col-md-9">
+                        <nop-editor asp-for="BuyOutAccount"/>
+                        <span asp-validation-for="BuyOutAccount"></span>
+                    </div>
+                </div>
+                <div class="form-group row">
                     <div class="col-md-9 offset-md-3">
                         <button type="submit" name="save" class="btn btn-primary">@T("Admin.Common.Save")</button>
                     </div>

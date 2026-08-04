@@ -2,6 +2,7 @@
 using Nop.Core.Domain.Orders;
 using Nop.Core.Domain.Shipping;
 using Nop.Plugin.Shipping.Dexpress.Domain;
+using Nop.Plugin.Shipping.Dexpress.Dtos;
 using Nop.Plugin.Shipping.Dexpress.Models;
 using Nop.Services.Shipping;
 
@@ -17,7 +18,8 @@ public interface IDexpressService
     Task<IList<Town>> GetTownsByMunicipalityIdAsync(int municipalityId);
     Task<IList<Street>> GetStreetsByTownIdAsync(int townId);
     Task<string> GetShippmentCodeAsync();
-    Task<Shipment> CreateDexpressShipmentAsync(int orderId, int warehouseId, List<OrderItem> orderItems, List<Product> products);
+    Task<Shipment> CreateDexpressShipmentAsync(Order order, int warehouseId, List<OrderItem> orderItems, List<Product> products);
+    Task<AddShipmentResponse> AddShipmentAsync(AddShipmentRequest request);
     Task<bool> CheckIsOrderFlagByDexpress(IList<OrderNote> orderNotes);
     Task<DexpressOrder> GetDexpressOrderAsync(int orderId);
     Task<DexpressOrder> PostDexpressOrderAsync(DexpressOrder dexpressOrder);

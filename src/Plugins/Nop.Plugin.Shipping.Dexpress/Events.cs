@@ -76,7 +76,7 @@ public class EventConsumer : IConsumer<EntityUpdatedEvent<Order>>
         productsByWarehouse.ForEach(shippments =>
         {
             _dexpressService.CreateDexpressShipmentAsync(
-                order.Id,
+                order,
                 shippments.Key,
                 orderItems.Where(oi => shippments.Value.Any(p => p.Id == oi.ProductId)).ToList(),
                 shippments.Value

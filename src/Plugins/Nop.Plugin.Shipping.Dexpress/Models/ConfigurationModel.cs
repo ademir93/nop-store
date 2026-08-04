@@ -28,4 +28,34 @@ public record ConfigurationModel : BaseNopModel
     
     [NopResourceDisplayName("Plugins.Shipping.Dex.Fields.RangeTo")]
     public int RangeTo { get; set; }
+
+    [NopResourceDisplayName("Plugins.Shipping.Dex.Fields.SenderName")]
+    public string SenderName { get; set; }
+
+    [NopResourceDisplayName("Plugins.Shipping.Dex.Fields.SenderAddress")]
+    public string SenderAddress { get; set; }
+
+    [NopResourceDisplayName("Plugins.Shipping.Dex.Fields.SenderAddressNum")]
+    public string SenderAddressNum { get; set; }
+
+    [NopResourceDisplayName("Plugins.Shipping.Dex.Fields.SenderTownId")]
+    public int SenderTownId { get; set; }
+
+    [NopResourceDisplayName("Plugins.Shipping.Dex.Fields.SenderContactName")]
+    public string SenderContactName { get; set; }
+
+    [NopResourceDisplayName("Plugins.Shipping.Dex.Fields.SenderContactPhone")]
+    public string SenderContactPhone { get; set; }
+
+    [NopResourceDisplayName("Plugins.Shipping.Dex.Fields.DeliveryTypeId")]
+    public int DeliveryTypeId { get; set; }
+
+    [NopResourceDisplayName("Plugins.Shipping.Dex.Fields.PaymentBy")]
+    public int PaymentBy { get; set; }
+
+    [NopResourceDisplayName("Plugins.Shipping.Dex.Fields.PaymentType")]
+    public int PaymentType { get; set; }
+
+    [NopResourceDisplayName("Plugins.Shipping.Dex.Fields.BuyOutAccount")]
+    public string BuyOutAccount { get; set; }
 }

@@ -4,6 +4,9 @@ services:
         container_name: nopcommerce
         ports:
             - "5502:80"
+        volumes:
+            - nopcommerce_appdata:/app/App_Data
+            - nopcommerce_images:/app/wwwroot/images
         depends_on:
             - nopcommerce_database
     nopcommerce_database:
@@ -13,6 +16,10 @@ services:
             SA_PASSWORD: "nopCommerce_db_password"
             ACCEPT_EULA: "Y"
             MSSQL_PID: "Express"
+        volumes:
+            - nopcommerce_data:/var/opt/mssql
 
 volumes:
-  nopcommerce_data:            
+  nopcommerce_data:
+  nopcommerce_appdata:
+  nopcommerce_images:            

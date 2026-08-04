@@ -52,7 +52,17 @@ public class DexpressController : BasePluginController
             Datetime = _dexpressSettings.Datetime,
             Prefix = _dexpressSettings.Prefix,
             RangeFrom = _dexpressSettings.RangeFrom,
-            RangeTo = _dexpressSettings.RangeTo
+            RangeTo = _dexpressSettings.RangeTo,
+            SenderName = _dexpressSettings.SenderName,
+            SenderAddress = _dexpressSettings.SenderAddress,
+            SenderAddressNum = _dexpressSettings.SenderAddressNum,
+            SenderTownId = _dexpressSettings.SenderTownId,
+            SenderContactName = _dexpressSettings.SenderContactName,
+            SenderContactPhone = _dexpressSettings.SenderContactPhone,
+            DeliveryTypeId = _dexpressSettings.DeliveryTypeId,
+            PaymentBy = _dexpressSettings.PaymentBy,
+            PaymentType = _dexpressSettings.PaymentType,
+            BuyOutAccount = _dexpressSettings.BuyOutAccount
         };
 
         return View("~/Plugins/Shipping.Dexpress/Views/Configure.cshtml", model);
@@ -73,7 +83,17 @@ public class DexpressController : BasePluginController
         _dexpressSettings.Prefix = model.Prefix;
         _dexpressSettings.RangeFrom = model.RangeFrom;
         _dexpressSettings.RangeTo = model.RangeTo;
-        
+        _dexpressSettings.SenderName = model.SenderName;
+        _dexpressSettings.SenderAddress = model.SenderAddress;
+        _dexpressSettings.SenderAddressNum = model.SenderAddressNum;
+        _dexpressSettings.SenderTownId = model.SenderTownId;
+        _dexpressSettings.SenderContactName = model.SenderContactName;
+        _dexpressSettings.SenderContactPhone = model.SenderContactPhone;
+        _dexpressSettings.DeliveryTypeId = model.DeliveryTypeId;
+        _dexpressSettings.PaymentBy = model.PaymentBy;
+        _dexpressSettings.PaymentType = model.PaymentType;
+        _dexpressSettings.BuyOutAccount = model.BuyOutAccount;
+
 
         await _settingService.SaveSettingAsync(_dexpressSettings);
 

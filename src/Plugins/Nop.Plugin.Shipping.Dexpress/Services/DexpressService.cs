@@ -1,5 +1,9 @@
 ﻿using System.Globalization;
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
 using Nop.Core;
 using Nop.Core.Domain.Catalog;
 using Nop.Core.Domain.Common;
@@ -7,10 +11,13 @@ using Nop.Core.Domain.Orders;
 using Nop.Core.Domain.Shipping;
 using Nop.Data;
 using Nop.Plugin.Shipping.Dexpress.Domain;
+using Nop.Plugin.Shipping.Dexpress.Dtos;
 using Nop.Plugin.Shipping.Dexpress.Models;
+using Nop.Services.Common;
 using Nop.Services.Customers;
 using Nop.Services.Directory;
 using Nop.Services.Logging;
+using Nop.Services.Orders;
 using Nop.Services.Shipping;
 using Nop.Services.Stores;
 using Nop.Web.Models.Common;
@@ -37,7 +44,9 @@ public class DexpressService : IDexpressService
     private readonly ICountryService _countryService;
     private readonly IAddressModelFactory _addressModelFactory;
     private readonly AddressSettings _addressSettings;
-    
+    private readonly IAddressService _addressService;
+    private readonly IOrderService _orderService;
+
     private string _dexApiUrl;
     private string _username;
     private string _password;
@@ -61,7 +70,9 @@ public class DexpressService : IDexpressService
         IStoreMappingService storeMappingService,
         ICountryService countryService,
         IAddressModelFactory addressModelFactory,
-        AddressSettings addressSettings
+        AddressSettings addressSettings,
+        IAddressService addressService,
+        IOrderService orderService
         )
     {
         _logger = logger;
@@ -79,7 +90,9 @@ public class DexpressService : IDexpressService
         _countryService = countryService;
         _addressModelFactory = addressModelFactory;
         _addressSettings = addressSettings;
-        
+        _addressService = addressService;
+        _orderService = orderService;
+
         _dexApiUrl = _dexpressSettings.ApiUrl;
         _username = _dexpressSettings.Username;
         _password = _dexpressSettings.Password;
@@ -174,7 +187,7 @@ public class DexpressService : IDexpressService
         return prefix + numericPart;
     }
 
-    public async Task<Shipment> CreateDexpressShipmentAsync(int orderId, int warehouseId, List<OrderItem> orderItems, List<Product> products)
+    public async Task<Shipment> CreateDexpressShipmentAsync(Order order, int warehouseId, List<OrderItem> orderItems, List<Product> products)
     {
         var dateTimeNow = DateTime.UtcNow;
         var trackingNumber = await GetShippmentCodeAsync();
@@ -183,18 +196,18 @@ public class DexpressService : IDexpressService
 
         var shipment = new Shipment
         {
-            OrderId = orderId,
+            OrderId = order.Id,
             TrackingNumber = trackingNumber,
             TotalWeight = null,
             AdminComment = null,
             CreatedOnUtc = dateTimeNow,
         };
-        
+
         await _shipmentRepository.InsertAsync(shipment);
-        
+
         if (shipment.Id <= 0)
             return null;
-        
+
         var shipmentItems = products.Select(product => new ShipmentItem
         {
             ShipmentId = shipment.Id,
@@ -208,7 +221,299 @@ public class DexpressService : IDexpressService
             await _shipmentService.InsertShipmentItemAsync(item);
         }
 
+        //register the shipment with Dexpress (POST AddShipment)
+        await SendShipmentToDexpressAsync(order, orderItems, products, shipment, trackingNumber);
+
         return shipment;
+    }
+
+    /// <summary>
+    /// Builds the AddShipment request for a locally-created shipment and POSTs it to Dexpress.
+    /// On success the returned Dexpress shipment id is stored on the shipment; on failure an order
+    /// note is added. This never throws - the local shipment is always kept.
+    /// </summary>
+    private async Task SendShipmentToDexpressAsync(Order order, List<OrderItem> orderItems, List<Product> products, Shipment shipment, string trackingNumber)
+    {
+        try
+        {
+            //compute total mass in grams for this warehouse group
+            var massGrams = 0;
+            foreach (var orderItem in orderItems)
+            {
+                var product = products.FirstOrDefault(p => p.Id == orderItem.ProductId);
+                if (product != null)
+                    massGrams += (int)(product.Weight * orderItem.Quantity * 1000); //Product.Weight is in kg
+            }
+
+            if (massGrams <= 0)
+                massGrams = DexpressDefaults.DefaultMassGrams;
+
+            //short content summary from distinct product names (truncated)
+            var content = string.Join(", ", products.Where(p => p != null).Select(p => p.Name).Distinct());
+            if (content.Length > 100)
+                content = content[..100];
+
+            //resolve the recipient (Primalac) from the order's shipping address
+            if (order.ShippingAddressId == null)
+            {
+                await _logger.ErrorAsync($"Dexpress AddShipment skipped: order {order.Id} has no shipping address.");
+                await AddOrderNoteAsync(order.Id, "Dexpress AddShipment failed: order has no shipping address.");
+                return;
+            }
+
+            var shippingAddress = await _addressService.GetAddressByIdAsync(order.ShippingAddressId.Value);
+            if (shippingAddress == null)
+            {
+                await _logger.ErrorAsync($"Dexpress AddShipment skipped: shipping address {order.ShippingAddressId} not found for order {order.Id}.");
+                await AddOrderNoteAsync(order.Id, "Dexpress AddShipment failed: shipping address not found.");
+                return;
+            }
+
+            //resolve recipient town/street ids (handles the cloned-snapshot address problem - see below)
+            var (rTownId, rAddress, rAddressNum) = await ResolveRecipientLocationAsync(order, shippingAddress);
+            if (rTownId <= 0)
+            {
+                //never send an invalid shipment with TownID 0
+                await _logger.ErrorAsync($"Dexpress AddShipment skipped: could not resolve recipient town id for order {order.Id}.");
+                await AddOrderNoteAsync(order.Id, "Dexpress AddShipment failed: could not resolve recipient Dexpress town id.");
+                return;
+            }
+
+            var recipientName = $"{shippingAddress.FirstName} {shippingAddress.LastName}".Trim();
+            var recipientPhone = NormalizePhone(shippingAddress.PhoneNumber);
+
+            //cash-on-delivery (otkupnina) handling
+            var isCod = order.PaymentMethodSystemName == "Payments.CashOnDelivery";
+            //ASSUMPTION: the money unit for BuyOut/Value (RSD dinars vs para) is NOT confirmed with Dexpress.
+            //We currently send whole dinars (cast of OrderTotal). Confirm the expected unit against the API docs.
+            var buyOut = isCod ? (int)order.OrderTotal : 0;
+
+            //ASSUMPTION (MVP): the client (C*) and pickup (Pu*) blocks use the same Sender* settings.
+            //Split these into separate configuration if the account holder and the physical pickup location differ.
+            var request = new AddShipmentRequest
+            {
+                //client / account holder (Nalogodavac)
+                CClientID = _dexpressSettings.CClientId,
+                CName = _dexpressSettings.SenderName,
+                CAddress = _dexpressSettings.SenderAddress,
+                CAddressNum = _dexpressSettings.SenderAddressNum,
+                CTownID = _dexpressSettings.SenderTownId,
+                CCName = _dexpressSettings.SenderContactName,
+                CCPhone = _dexpressSettings.SenderContactPhone,
+
+                //pickup location (Pošiljalac)
+                PuClientID = _dexpressSettings.CClientId,
+                PuName = _dexpressSettings.SenderName,
+                PuAddress = _dexpressSettings.SenderAddress,
+                PuAddressNum = _dexpressSettings.SenderAddressNum,
+                PuTownID = _dexpressSettings.SenderTownId,
+                PuCName = _dexpressSettings.SenderContactName,
+                PuCPhone = _dexpressSettings.SenderContactPhone,
+
+                //recipient (Primalac = the customer)
+                RClientID = "",
+                RName = recipientName,
+                RAddress = rAddress,
+                RAddressNum = rAddressNum,
+                RTownID = rTownId,
+                RCName = recipientName,
+                RCPhone = recipientPhone,
+
+                //shipment options
+                DlTypeID = _dexpressSettings.DeliveryTypeId,
+                PaymentBy = _dexpressSettings.PaymentBy,
+                PaymentType = _dexpressSettings.PaymentType,
+                BuyOut = buyOut,
+                BuyOutFor = 0,
+                BuyOutAccount = isCod ? _dexpressSettings.BuyOutAccount : "",
+                Value = 0,
+                Content = string.IsNullOrEmpty(content) ? "-" : content,
+                Mass = massGrams,
+                Note = "",
+                ReferenceID = string.IsNullOrEmpty(order.CustomOrderNumber) ? order.Id.ToString() : order.CustomOrderNumber,
+                ReturnDoc = DexpressDefaults.ReturnDoc,
+                //PackageList: single package = the tracking code generated from this plugin's number range
+                PackageList = new List<AddShipmentPackage>
+                {
+                    new() { Code = trackingNumber, Mass = massGrams }
+                }
+            };
+
+            var response = await AddShipmentAsync(request);
+
+            if (response is { IsSuccess: true })
+            {
+                //store the returned Dexpress shipment id on the local shipment for traceability
+                shipment.AdminComment = $"Dexpress SmID: {response.SmID}";
+                await _shipmentService.UpdateShipmentAsync(shipment);
+            }
+            else
+            {
+                var error = response?.ErrorMessage ?? response?.Error ?? "unknown error";
+                await AddOrderNoteAsync(order.Id, $"Dexpress AddShipment failed: {error}");
+                //TODO: there is no retry mechanism in this MVP. A failed AddShipment must be re-sent manually.
+            }
+        }
+        catch (Exception ex)
+        {
+            //never let a Dexpress failure break local shipment creation
+            await _logger.ErrorAsync($"Dexpress AddShipment error for order {order.Id}: {ex.Message}", ex);
+            await AddOrderNoteAsync(order.Id, $"Dexpress AddShipment failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Resolves the recipient's Dexpress town id and street name/number for the AddShipment request.
+    /// order.ShippingAddressId is a CLONED snapshot whose Id differs from the customer's saved address
+    /// that owns the DexAddress row, so several fallbacks are attempted in order.
+    /// </summary>
+    private async Task<(int townId, string address, string addressNum)> ResolveRecipientLocationAsync(Order order, Address shippingAddress)
+    {
+        //(a) direct match on the snapshot address id
+        var dexAddress = _dexAddressRepository.Table.FirstOrDefault(a => a.AddressId == order.ShippingAddressId.Value);
+        var sourceAddress = shippingAddress;
+
+        //(b) fall back to the customer's saved addresses, matching on the address fields
+        if (dexAddress == null)
+        {
+            var customerAddresses = await _customerService.GetAddressesByCustomerIdAsync(order.CustomerId);
+            var matched = customerAddresses.FirstOrDefault(a =>
+                string.Equals(a.Address1, shippingAddress.Address1, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(a.ZipPostalCode, shippingAddress.ZipPostalCode, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(a.City, shippingAddress.City, StringComparison.OrdinalIgnoreCase)
+                && (string.IsNullOrEmpty(shippingAddress.PhoneNumber)
+                    || string.Equals(a.PhoneNumber, shippingAddress.PhoneNumber, StringComparison.OrdinalIgnoreCase)));
+
+            if (matched != null)
+            {
+                dexAddress = _dexAddressRepository.Table.FirstOrDefault(a => a.AddressId == matched.Id);
+                if (dexAddress != null)
+                    sourceAddress = matched;
+            }
+        }
+
+        //(c) DexAddress found: use its Dexpress ids
+        if (dexAddress != null)
+        {
+            //The customer address form captures the street NAME via the Dexpress Street dropdown
+            //(StreetId -> Street.Name) and the free-text Address1 field holds the house/street NUMBER.
+            //So RAddress = resolved Street.Name and RAddressNum = Address1. If the street name cannot be
+            //resolved we fall back to Address1 as the street and Address2 as the number.
+            var streetName = _streetRepository.Table.FirstOrDefault(s => s.SId == dexAddress.StreetId)?.Name;
+            var address = !string.IsNullOrEmpty(streetName) ? streetName : sourceAddress.Address1;
+            var addressNum = !string.IsNullOrEmpty(streetName) ? sourceAddress.Address1 : sourceAddress.Address2;
+            return (dexAddress.TownId, address ?? string.Empty, addressNum ?? string.Empty);
+        }
+
+        //(d) no DexAddress: try to match a Dexpress town by name/dname to the address City
+        var town = _townRepository.Table.FirstOrDefault(t =>
+            (t.Name != null && t.Name.ToLower() == (shippingAddress.City ?? string.Empty).ToLower())
+            || (t.DName != null && t.DName.ToLower() == (shippingAddress.City ?? string.Empty).ToLower()));
+
+        if (town != null)
+        {
+            await _logger.WarningAsync($"Dexpress AddShipment: DexAddress ids unavailable for order {order.Id}; resolved town by city name '{shippingAddress.City}'.");
+            return (town.TId, shippingAddress.Address1 ?? string.Empty, shippingAddress.Address2 ?? string.Empty);
+        }
+
+        //(e) nothing resolved
+        return (0, shippingAddress.Address1 ?? string.Empty, shippingAddress.Address2 ?? string.Empty);
+    }
+
+    public async Task<AddShipmentResponse> AddShipmentAsync(AddShipmentRequest request)
+    {
+        //TODO: confirm the exact AddShipment endpoint path against the Dexpress API docs.
+        //The sync GET calls use "{_dexApiUrl}/data/...". The shipment endpoint is almost certainly a
+        //different path; "/shipment/add" is a placeholder that MUST be verified.
+        var endpoint = $"{_dexApiUrl}/shipment/add";
+
+        //rely on the [JsonPropertyName] attributes for the exact field names - do NOT apply a camelCase policy
+        var jsonOptions = new JsonSerializerOptions
+        {
+            PropertyNamingPolicy = null,
+            DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull
+        };
+
+        try
+        {
+            using var httpClient = new HttpClient();
+            var credentials = Convert.ToBase64String(Encoding.ASCII.GetBytes($"{this._username}:{this._password}"));
+            httpClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Basic", credentials);
+
+            var httpResponse = await httpClient.PostAsJsonAsync(endpoint, request, jsonOptions);
+            var body = await httpResponse.Content.ReadAsStringAsync();
+
+            //always log the raw response so nothing is lost when the shape differs
+            await _logger.InformationAsync($"Dexpress AddShipment response ({(int)httpResponse.StatusCode}): {body}");
+
+            AddShipmentResponse result = null;
+            if (!string.IsNullOrWhiteSpace(body))
+            {
+                try
+                {
+                    result = JsonSerializer.Deserialize<AddShipmentResponse>(body, jsonOptions);
+                }
+                catch (JsonException)
+                {
+                    //body was not the expected JSON shape - keep raw only
+                }
+            }
+
+            result ??= new AddShipmentResponse();
+            result.RawResponse = body;
+
+            if (!httpResponse.IsSuccessStatusCode || !string.IsNullOrEmpty(result.Error))
+            {
+                result.IsSuccess = false;
+                result.ErrorMessage = !string.IsNullOrEmpty(result.Error)
+                    ? result.Error
+                    : $"HTTP {(int)httpResponse.StatusCode}: {body}";
+                await _logger.ErrorAsync($"Dexpress AddShipment failed: {result.ErrorMessage}");
+            }
+            else
+            {
+                result.IsSuccess = true;
+            }
+
+            return result;
+        }
+        catch (Exception ex)
+        {
+            await _logger.ErrorAsync($"Dexpress AddShipment request error: {ex.Message}", ex);
+            return new AddShipmentResponse { IsSuccess = false, ErrorMessage = ex.Message };
+        }
+    }
+
+    private async Task AddOrderNoteAsync(int orderId, string note)
+    {
+        await _orderService.InsertOrderNoteAsync(new OrderNote
+        {
+            OrderId = orderId,
+            Note = note,
+            DisplayToCustomer = false,
+            CreatedOnUtc = DateTime.UtcNow
+        });
+    }
+
+    /// <summary>
+    /// Normalizes a phone number to the Serbian international format (381xxxxxxxxx):
+    /// strips non-digits; a leading 0 is replaced with 381; already-381 numbers are kept; otherwise 381 is prefixed.
+    /// </summary>
+    private static string NormalizePhone(string phone)
+    {
+        if (string.IsNullOrWhiteSpace(phone))
+            return string.Empty;
+
+        var digits = Regex.Replace(phone, "[^0-9]", "");
+        if (string.IsNullOrEmpty(digits))
+            return string.Empty;
+
+        if (digits.StartsWith("381"))
+            return digits;
+        if (digits.StartsWith("0"))
+            return "381" + digits[1..];
+
+        return "381" + digits;
     }
     
     public async Task<bool> CheckIsOrderFlagByDexpress(IList<OrderNote> orderNotes)
