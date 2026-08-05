@@ -422,10 +422,8 @@ public class DexpressService : IDexpressService
 
     public async Task<AddShipmentResponse> AddShipmentAsync(AddShipmentRequest request)
     {
-        //TODO: confirm the exact AddShipment endpoint path against the Dexpress API docs.
-        //The sync GET calls use "{_dexApiUrl}/data/...". The shipment endpoint is almost certainly a
-        //different path; "/shipment/add" is a placeholder that MUST be verified.
-        var endpoint = $"{_dexApiUrl}/shipment/add";
+        //endpoint path confirmed by the store owner: "data/addshipment" appended to the configured ApiUrl
+        var endpoint = $"{_dexApiUrl}/data/addshipment";
 
         //rely on the [JsonPropertyName] attributes for the exact field names - do NOT apply a camelCase policy
         var jsonOptions = new JsonSerializerOptions
@@ -434,17 +432,26 @@ public class DexpressService : IDexpressService
             DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull
         };
 
+        //serialize up-front so the exact payload sent to Dexpress can be logged (the Basic-auth header is NOT logged)
+        var payload = JsonSerializer.Serialize(request, jsonOptions);
+
         try
         {
             using var httpClient = new HttpClient();
             var credentials = Convert.ToBase64String(Encoding.ASCII.GetBytes($"{this._username}:{this._password}"));
             httpClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Basic", credentials);
 
-            var httpResponse = await httpClient.PostAsJsonAsync(endpoint, request, jsonOptions);
+            //log the full endpoint and the exact payload before sending
+            await _logger.InformationAsync(
+                $"Dexpress AddShipment request.{Environment.NewLine}Endpoint: POST {endpoint}{Environment.NewLine}Payload: {payload}");
+
+            using var content = new StringContent(payload, Encoding.UTF8, "application/json");
+            var httpResponse = await httpClient.PostAsync(endpoint, content);
             var body = await httpResponse.Content.ReadAsStringAsync();
 
-            //always log the raw response so nothing is lost when the shape differs
-            await _logger.InformationAsync($"Dexpress AddShipment response ({(int)httpResponse.StatusCode}): {body}");
+            //always log the full response (status + body) so nothing is lost when the shape differs
+            await _logger.InformationAsync(
+                $"Dexpress AddShipment response.{Environment.NewLine}Endpoint: POST {endpoint}{Environment.NewLine}Status: {(int)httpResponse.StatusCode}{Environment.NewLine}Response: {body}");
 
             AddShipmentResponse result = null;
             if (!string.IsNullOrWhiteSpace(body))
@@ -479,7 +486,10 @@ public class DexpressService : IDexpressService
         }
         catch (Exception ex)
         {
-            await _logger.ErrorAsync($"Dexpress AddShipment request error: {ex.Message}", ex);
+            //log the full endpoint and payload alongside the error so the failed request can be inspected
+            await _logger.ErrorAsync(
+                $"Dexpress AddShipment request error.{Environment.NewLine}Endpoint: POST {endpoint}{Environment.NewLine}Payload: {payload}{Environment.NewLine}Error: {ex.Message}",
+                ex);
             return new AddShipmentResponse { IsSuccess = false, ErrorMessage = ex.Message };
         }
     }
