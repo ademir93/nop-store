@@ -21,6 +21,13 @@ public class RouteProvider : IRouteProvider
             pattern: "/customer/addresses", // must include optional language
             defaults: new { controller = "DexpressCustomer", action = "Addresses" }
         );
+
+        // Override the core GET/POST AddressEdit route
+        endpointRouteBuilder.MapControllerRoute(
+            name: "CustomerAddressEdit",
+            pattern: "/customer/addressedit/{addressId:min(0)}",
+            defaults: new { controller = "DexpressCustomer", action = "AddressEdit" }
+        );
     }
     
     public int Priority => 2; // must be higher than default routes

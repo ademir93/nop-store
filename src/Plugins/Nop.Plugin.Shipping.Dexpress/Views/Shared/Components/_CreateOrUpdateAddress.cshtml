@@ -68,8 +68,15 @@
                 data-street="#@Html.IdFor(model => model.StreetId)"
                 data-pttno="#@Html.IdFor(model => model.ZipPostalCode)"
                 data-loading="#streets-loading-progress"
-                disabled="disabled">
+                disabled="@(Model.Towns == null || Model.Towns.Count == 0)">
             <option value="">@T("Plugins.Shipping.Dex.Address.SelectTown")</option>
+            @if (Model.Towns != null)
+            {
+                foreach (var town in Model.Towns)
+                {
+                    <option value="@town.TId" data-pttno="@town.PttNo">@town.Name</option>
+                }
+            }
         </select>
         <nop-required />
         <span id="towns-loading-progress" style="display: none;" class="please-wait">@T("Common.Wait")</span>
@@ -78,8 +85,15 @@
 
     <div class="inputs">
         <label asp-for="StreetId" asp-postfix=":">@T("Plugins.Shipping.Dex.Address.Street")</label>
-        <select asp-for="StreetId" disabled="disabled">
+        <select asp-for="StreetId" disabled="@(Model.Streets == null || Model.Streets.Count == 0)">
             <option value="">@T("Plugins.Shipping.Dex.Address.SelectStreet")</option>
+            @if (Model.Streets != null)
+            {
+                foreach (var street in Model.Streets)
+                {
+                    <option value="@street.SId">@street.Name</option>
+                }
+            }
         </select>
         <nop-required />
         <span id="streets-loading-progress" style="display: none;" class="please-wait">@T("Common.Wait")</span>

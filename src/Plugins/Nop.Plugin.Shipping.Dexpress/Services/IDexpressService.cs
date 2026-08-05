@@ -25,6 +25,7 @@ public interface IDexpressService
     Task<DexpressOrder> PostDexpressOrderAsync(DexpressOrder dexpressOrder);
     Task DeleteDexAddressAsync(DexAddress address);
     Task<DexAddress> GetDexAddressByIdAsync(int addressId);
+    Task<DexAddress> GetDexAddressByAddressIdAsync(int addressId);
     Task InsertDexAddressAsync(DexAddress address);
     Task UpdateDexAddressAsync(DexAddress address);
     Task<DexCustomerAddressListModel> PrepareCustomerAddressListModelAsync();

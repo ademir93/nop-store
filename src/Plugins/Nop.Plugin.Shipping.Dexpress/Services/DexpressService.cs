@@ -707,6 +707,11 @@ public class DexpressService : IDexpressService
         return await _dexAddressRepository.GetByIdAsync(addressId, cache => default, useShortTermCache: true);
     }
 
+    public async Task<DexAddress> GetDexAddressByAddressIdAsync(int addressId)
+    {
+        return await _dexAddressRepository.Table.FirstOrDefaultAsync(a => a.AddressId == addressId);
+    }
+
     public async Task UpdateDexAddressAsync(DexAddress address)
     {
         await _dexAddressRepository.UpdateAsync(address);
