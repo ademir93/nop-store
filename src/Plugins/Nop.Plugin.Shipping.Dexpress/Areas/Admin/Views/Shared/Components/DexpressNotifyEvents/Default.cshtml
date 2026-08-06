@@ -1,0 +1,49 @@
+@model IList<Nop.Plugin.Shipping.Dexpress.Domain.DexpressNotifyEvent>
+
+<div class="card card-default">
+    <div class="card-header">
+        Dexpress notifications
+    </div>
+    <div class="card-body">
+        @if (Model == null || Model.Count == 0)
+        {
+            <div class="text-muted">No Dexpress notifications received for this order yet.</div>
+        }
+        else
+        {
+            <div class="table-responsive">
+                <table class="table table-bordered table-hover">
+                    <thead>
+                        <tr>
+                            <th>Id</th>
+                            <th>nID</th>
+                            <th>Code</th>
+                            <th>cc</th>
+                            <th>rID</th>
+                            <th>sID</th>
+                            <th>dt</th>
+                            <th>Received (UTC)</th>
+                            <th>Processed</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var e in Model)
+                        {
+                            <tr>
+                                <td>@e.Id</td>
+                                <td>@e.NID</td>
+                                <td>@e.Code</td>
+                                <td>@e.Cc</td>
+                                <td>@e.RID</td>
+                                <td>@e.SID</td>
+                                <td>@e.Dt</td>
+                                <td>@e.CreatedOnUtc.ToString("yyyy-MM-dd HH:mm:ss")</td>
+                                <td>@(e.Processed ? "Yes" : "No")</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </div>
+</div>

@@ -2,7 +2,7 @@
   "Group": "Dexpress Shipping",
   "FriendlyName": "Dexpress",
   "SystemName": "Shipping.Dexpress",
-  "Version": "4.90.0",
+  "Version": "4.90.2",
   "SupportedVersions": [ "4.90" ],
   "Author": "Demir Agovic",
   "DisplayOrder": 1,

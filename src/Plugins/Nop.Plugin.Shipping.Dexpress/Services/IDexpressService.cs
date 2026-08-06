@@ -19,12 +19,16 @@ public interface IDexpressService
     Task<IList<Street>> GetStreetsByTownIdAsync(int townId);
     Task<string> GetShippmentCodeAsync();
     Task<Shipment> CreateDexpressShipmentAsync(Order order, int warehouseId, List<OrderItem> orderItems, List<Product> products);
-    Task<AddShipmentResponse> AddShipmentAsync(AddShipmentRequest request);
+    Task<AddShipmentResponse> AddShipmentAsync(AddShipmentRequest request, int orderId = 0);
+    Task<CheckAddressResponse> CheckAddressAsync(CheckAddressRequest request, int orderId = 0);
+    Task<DexpressNotifyEvent> InsertNotifyEventAsync(DexpressNotifyEvent notifyEvent);
+    Task<IList<DexpressNotifyEvent>> GetNotifyEventsByOrderIdAsync(int orderId);
     Task<bool> CheckIsOrderFlagByDexpress(IList<OrderNote> orderNotes);
     Task<DexpressOrder> GetDexpressOrderAsync(int orderId);
     Task<DexpressOrder> PostDexpressOrderAsync(DexpressOrder dexpressOrder);
     Task DeleteDexAddressAsync(DexAddress address);
     Task<DexAddress> GetDexAddressByIdAsync(int addressId);
+    Task<DexAddress> GetDexAddressByAddressIdAsync(int addressId);
     Task InsertDexAddressAsync(DexAddress address);
     Task UpdateDexAddressAsync(DexAddress address);
     Task<DexCustomerAddressListModel> PrepareCustomerAddressListModelAsync();
