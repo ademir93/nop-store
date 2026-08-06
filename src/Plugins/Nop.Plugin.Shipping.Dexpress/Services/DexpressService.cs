@@ -38,6 +38,8 @@ public class DexpressService : IDexpressService
     private readonly IRepository<DexpressOrder> _orderRepository;
     private readonly IShipmentService _shipmentService;
     private readonly IRepository<DexAddress> _dexAddressRepository;
+    private readonly IRepository<DexpressApiLog> _apiLogRepository;
+    private readonly IRepository<DexpressNotifyEvent> _notifyEventRepository;
     private readonly IWorkContext _workContext;
     private readonly ICustomerService _customerService;
     private readonly IStoreMappingService _storeMappingService;
@@ -65,6 +67,8 @@ public class DexpressService : IDexpressService
         IRepository<DexpressOrder> orderRepository,
         IShipmentService shipmentService,
         IRepository<DexAddress> dexAddressRepository,
+        IRepository<DexpressApiLog> apiLogRepository,
+        IRepository<DexpressNotifyEvent> notifyEventRepository,
         IWorkContext workContext,
         ICustomerService customerService,
         IStoreMappingService storeMappingService,
@@ -84,6 +88,8 @@ public class DexpressService : IDexpressService
         _orderRepository = orderRepository;
         _shipmentService = shipmentService;
         _dexAddressRepository = dexAddressRepository;
+        _apiLogRepository = apiLogRepository;
+        _notifyEventRepository = notifyEventRepository;
         _workContext = workContext;
         _customerService = customerService;
         _storeMappingService = storeMappingService;
@@ -339,7 +345,26 @@ public class DexpressService : IDexpressService
                 }
             };
 
-            var response = await AddShipmentAsync(request);
+            //validate the recipient address with Dexpress before creating the shipment
+            var checkAddress = await CheckAddressAsync(new CheckAddressRequest
+            {
+                RName = recipientName,
+                RAddress = rAddress,
+                RAddressNum = rAddressNum,
+                RTownID = rTownId,
+                RCName = recipientName,
+                RCPhone = recipientPhone
+            }, order.Id);
+
+            if (!checkAddress.IsValid)
+            {
+                //do not send an AddShipment for an address Dexpress has rejected
+                await _logger.ErrorAsync($"Dexpress AddShipment skipped: address check failed for order {order.Id}: {checkAddress.Message}");
+                await AddOrderNoteAsync(order.Id, $"Dexpress AddShipment failed: address check rejected ({checkAddress.Message}).");
+                return;
+            }
+
+            var response = await AddShipmentAsync(request, order.Id);
 
             if (response is { IsSuccess: true })
             {
@@ -396,13 +421,22 @@ public class DexpressService : IDexpressService
         if (dexAddress != null)
         {
             //The customer address form captures the street NAME via the Dexpress Street dropdown
-            //(StreetId -> Street.Name) and the free-text Address1 field holds the house/street NUMBER.
-            //So RAddress = resolved Street.Name and RAddressNum = Address1. If the street name cannot be
-            //resolved we fall back to Address1 as the street and Address2 as the number.
+            //(StreetId -> Street.Name) and the "Broj" (house number) in Address1. Note that
+            //ApplyDexpressLocationAsync stores Address1 as "{StreetName} {Broj}" (a full street line, so the
+            //address passes core validation), so RAddress = resolved Street.Name and RAddressNum = the bare
+            //number recovered by stripping that street-name prefix from Address1. If the street name cannot
+            //be resolved we fall back to Address1 as the street and Address2 as the number.
             var streetName = _streetRepository.Table.FirstOrDefault(s => s.SId == dexAddress.StreetId)?.Name;
-            var address = !string.IsNullOrEmpty(streetName) ? streetName : sourceAddress.Address1;
-            var addressNum = !string.IsNullOrEmpty(streetName) ? sourceAddress.Address1 : sourceAddress.Address2;
-            return (dexAddress.TownId, address ?? string.Empty, addressNum ?? string.Empty);
+            if (!string.IsNullOrEmpty(streetName))
+            {
+                var line = (sourceAddress.Address1 ?? string.Empty).Trim();
+                var number = line.StartsWith(streetName, StringComparison.OrdinalIgnoreCase)
+                    ? line[streetName.Length..].Trim()
+                    : line;
+                return (dexAddress.TownId, streetName, number);
+            }
+
+            return (dexAddress.TownId, sourceAddress.Address1 ?? string.Empty, sourceAddress.Address2 ?? string.Empty);
         }
 
         //(d) no DexAddress: try to match a Dexpress town by name/dname to the address City
@@ -420,7 +454,88 @@ public class DexpressService : IDexpressService
         return (0, shippingAddress.Address1 ?? string.Empty, shippingAddress.Address2 ?? string.Empty);
     }
 
-    public async Task<AddShipmentResponse> AddShipmentAsync(AddShipmentRequest request)
+    /// <summary>
+    /// Validates a recipient address against the Dexpress "data/checkaddress" endpoint.
+    /// The API returns a (JSON-quoted) string: "OK" (production) or "TEST" (test username) on success,
+    /// otherwise an error description. Never throws - failures are returned on the response object.
+    /// </summary>
+    public async Task<CheckAddressResponse> CheckAddressAsync(CheckAddressRequest request, int orderId = 0)
+    {
+        //endpoint path mirrors AddShipment: "data/checkaddress" appended to the configured ApiUrl
+        var endpoint = $"{_dexApiUrl}/data/checkaddress";
+
+        //rely on the [JsonPropertyName] attributes for the exact field names - do NOT apply a camelCase policy
+        var jsonOptions = new JsonSerializerOptions
+        {
+            PropertyNamingPolicy = null,
+            DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull
+        };
+
+        //serialize up-front so the exact payload sent to Dexpress can be logged (the Basic-auth header is NOT logged)
+        var payload = JsonSerializer.Serialize(request, jsonOptions);
+
+        try
+        {
+            using var httpClient = new HttpClient();
+            var credentials = Convert.ToBase64String(Encoding.ASCII.GetBytes($"{this._username}:{this._password}"));
+            httpClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Basic", credentials);
+
+            //log the full endpoint and the exact payload before sending
+            await _logger.InformationAsync(
+                $"Dexpress CheckAddress request.{Environment.NewLine}Endpoint: POST {endpoint}{Environment.NewLine}Payload: {payload}");
+
+            using var content = new StringContent(payload, Encoding.UTF8, "application/json");
+            var httpResponse = await httpClient.PostAsync(endpoint, content);
+            var body = await httpResponse.Content.ReadAsStringAsync();
+
+            //always log the full response (status + body) so nothing is lost when the shape differs
+            await _logger.InformationAsync(
+                $"Dexpress CheckAddress response.{Environment.NewLine}Endpoint: POST {endpoint}{Environment.NewLine}Status: {(int)httpResponse.StatusCode}{Environment.NewLine}Response: {body}");
+
+            //persist the transaction (request + response) to the Dexpress API log table
+            await LogTransactionAsync(orderId, "CheckAddress", endpoint, payload, (int)httpResponse.StatusCode, body);
+
+            //the body is a JSON string literal (e.g. "OK"); unwrap it, falling back to the trimmed raw body
+            var message = body;
+            if (!string.IsNullOrWhiteSpace(body))
+            {
+                try
+                {
+                    message = JsonSerializer.Deserialize<string>(body, jsonOptions);
+                }
+                catch (JsonException)
+                {
+                    message = body.Trim().Trim('"');
+                }
+            }
+
+            var isValid = httpResponse.IsSuccessStatusCode
+                && (string.Equals(message, "OK", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(message, "TEST", StringComparison.OrdinalIgnoreCase));
+
+            if (!isValid)
+                await _logger.ErrorAsync($"Dexpress CheckAddress rejected: {message}");
+
+            return new CheckAddressResponse
+            {
+                IsValid = isValid,
+                Message = message,
+                RawResponse = body
+            };
+        }
+        catch (Exception ex)
+        {
+            //log the full endpoint and payload alongside the error so the failed request can be inspected
+            await _logger.ErrorAsync(
+                $"Dexpress CheckAddress request error.{Environment.NewLine}Endpoint: POST {endpoint}{Environment.NewLine}Payload: {payload}{Environment.NewLine}Error: {ex.Message}",
+                ex);
+            //record the failed transaction (no HTTP status code was received)
+            await LogTransactionAsync(orderId, "CheckAddress", endpoint, payload, null, ex.Message);
+            return new CheckAddressResponse { IsValid = false, Message = ex.Message, RawResponse = null };
+        }
+    }
+
+    public async Task<AddShipmentResponse> AddShipmentAsync(AddShipmentRequest request, int orderId = 0)
     {
         //endpoint path confirmed by the store owner: "data/addshipment" appended to the configured ApiUrl
         var endpoint = $"{_dexApiUrl}/data/addshipment";
@@ -452,6 +567,9 @@ public class DexpressService : IDexpressService
             //always log the full response (status + body) so nothing is lost when the shape differs
             await _logger.InformationAsync(
                 $"Dexpress AddShipment response.{Environment.NewLine}Endpoint: POST {endpoint}{Environment.NewLine}Status: {(int)httpResponse.StatusCode}{Environment.NewLine}Response: {body}");
+
+            //persist the transaction (request + response) to the Dexpress API log table
+            await LogTransactionAsync(orderId, "AddShipment", endpoint, payload, (int)httpResponse.StatusCode, body);
 
             AddShipmentResponse result = null;
             if (!string.IsNullOrWhiteSpace(body))
@@ -490,7 +608,64 @@ public class DexpressService : IDexpressService
             await _logger.ErrorAsync(
                 $"Dexpress AddShipment request error.{Environment.NewLine}Endpoint: POST {endpoint}{Environment.NewLine}Payload: {payload}{Environment.NewLine}Error: {ex.Message}",
                 ex);
+            //record the failed transaction (no HTTP status code was received)
+            await LogTransactionAsync(orderId, "AddShipment", endpoint, payload, null, ex.Message);
             return new AddShipmentResponse { IsSuccess = false, ErrorMessage = ex.Message };
+        }
+    }
+
+    /// <summary>
+    /// Stores a raw inbound D Express status-notification event verbatim. Intentionally does NOT
+    /// interpret the data - matching to a local shipment is a separate, later step. Any exception
+    /// propagates so the controller can reply "ERROR" (e.g. when the database is unavailable).
+    /// </summary>
+    public async Task<DexpressNotifyEvent> InsertNotifyEventAsync(DexpressNotifyEvent notifyEvent)
+    {
+        await _notifyEventRepository.InsertAsync(notifyEvent);
+        return notifyEvent;
+    }
+
+    /// <summary>
+    /// Returns all notify events that belong to the given order, newest first. Events are matched by
+    /// their raw <c>RID</c> against the same reference we send to D Express as ReferenceID -
+    /// the order's CustomOrderNumber when set, otherwise the order id (see AddShipmentRequest.ReferenceID).
+    /// </summary>
+    public async Task<IList<DexpressNotifyEvent>> GetNotifyEventsByOrderIdAsync(int orderId)
+    {
+        var order = await _orderService.GetOrderByIdAsync(orderId);
+
+        var references = new List<string> { orderId.ToString() };
+        if (order != null && !string.IsNullOrEmpty(order.CustomOrderNumber))
+            references.Add(order.CustomOrderNumber);
+
+        return await _notifyEventRepository.Table
+            .Where(e => references.Contains(e.RID))
+            .OrderByDescending(e => e.CreatedOnUtc)
+            .ToListAsync();
+    }
+
+    /// <summary>
+    /// Persists a single Dexpress API transaction (request + response) to the DexpressApiLog table.
+    /// Logging must never break the shipment flow, so any failure here is swallowed (only logged).
+    /// </summary>
+    private async Task LogTransactionAsync(int orderId, string requestType, string endpoint, string payload, int? statusCode, string response)
+    {
+        try
+        {
+            await _apiLogRepository.InsertAsync(new DexpressApiLog
+            {
+                OrderId = orderId,
+                RequestType = requestType,
+                Endpoint = endpoint,
+                Payload = payload,
+                ResponseStatusCode = statusCode,
+                Response = response,
+                CreatedOnUtc = DateTime.UtcNow
+            });
+        }
+        catch (Exception ex)
+        {
+            await _logger.ErrorAsync($"Dexpress API log insert failed for order {orderId} ({requestType}): {ex.Message}", ex);
         }
     }
 

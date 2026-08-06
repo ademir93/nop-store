@@ -1,35 +1,72 @@
 ﻿using Nop.Core;
+using Nop.Core.Domain.Cms;
+using Nop.Plugin.Shipping.Dexpress.Components;
 using Nop.Plugin.Shipping.Dexpress.Services;
+using Nop.Services.Cms;
 using Nop.Services.Configuration;
 using Nop.Services.Localization;
 using Nop.Services.Plugins;
 using Nop.Services.ScheduleTasks;
 using Nop.Services.Shipping;
 using Nop.Services.Shipping.Tracking;
+using Nop.Web.Framework.Infrastructure;
 
 namespace Nop.Plugin.Shipping.Dexpress;
 
-public class DexpressComputationMethod : BasePlugin, IShippingRateComputationMethod
+public class DexpressComputationMethod : BasePlugin, IShippingRateComputationMethod, IWidgetPlugin
 {
     private readonly ILocalizationService _localizationService;
     private readonly IDexpressService _dexpressService;
     protected readonly IScheduleTaskService _scheduleTaskService;
     private readonly ISettingService _settingService;
     private readonly IWebHelper _webHelper;
+    private readonly WidgetSettings _widgetSettings;
 
     public DexpressComputationMethod(
         ILocalizationService localizationService,
         IDexpressService dexpressService,
         IScheduleTaskService scheduleTaskService,
         ISettingService settingService,
-        IWebHelper webHelper)
+        IWebHelper webHelper,
+        WidgetSettings widgetSettings)
     {
         _localizationService = localizationService;
         _dexpressService = dexpressService;
         _scheduleTaskService = scheduleTaskService;
         _settingService = settingService;
         _webHelper = webHelper;
+        _widgetSettings = widgetSettings;
     }
+
+    /// <summary>
+    /// Ensures this plugin is registered as an active widget so its widget zones actually render.
+    /// Idempotent - safe to call from Install and Update.
+    /// </summary>
+    protected async Task EnsureWidgetActiveAsync()
+    {
+        if (_widgetSettings.ActiveWidgetSystemNames.Contains(PluginDescriptor.SystemName))
+            return;
+
+        _widgetSettings.ActiveWidgetSystemNames.Add(PluginDescriptor.SystemName);
+        await _settingService.SaveSettingAsync(_widgetSettings);
+    }
+
+    #region IWidgetPlugin
+
+    /// <summary>Show the widget in the admin widget list so it can also be toggled manually.</summary>
+    public bool HideInWidgetList => false;
+
+    public Task<IList<string>> GetWidgetZonesAsync()
+    {
+        return Task.FromResult<IList<string>>(new List<string> { AdminWidgetZones.OrderShipmentDetailsButtons });
+    }
+
+    public Type GetWidgetViewComponent(string widgetZone)
+    {
+        return typeof(DexpressNotifyEventsViewComponent);
+    }
+
+    #endregion
     
     public async Task<GetShippingOptionResponse> GetShippingOptionsAsync(GetShippingOptionRequest getShippingOptionRequest)
     {
@@ -120,9 +157,25 @@ public class DexpressComputationMethod : BasePlugin, IShippingRateComputationMet
             ["Plugins.Shipping.Dex.Address.SelectTown"] = "Odaberi opštinu",
             ["Plugins.Shipping.Dex.Address.SelectStreet"] = "Odaberi ulicu",
             ["Plugins.Shipping.Dex.Address.NumberofStreet"] = "Broj ulice",
+            ["Plugins.Shipping.Dex.Address.Number"] = "Broj",
+            ["Plugins.Shipping.Dex.Address.PhoneNumberInvalid"] = "Neispravan format broja telefona. Primer: 381641234567.",
         });
 
+        //activate the widget so the shipment-details notify-events table renders
+        await EnsureWidgetActiveAsync();
+
         await base.InstallAsync();
+    }
+
+    /// <summary>
+    /// Runs on the plugin-update path (triggered by a plugin.json version bump). Used here to activate
+    /// the widget on stores where the plugin was already installed before the widget was added.
+    /// </summary>
+    public override async Task UpdateAsync(string currentVersion, string targetVersion)
+    {
+        await EnsureWidgetActiveAsync();
+
+        await base.UpdateAsync(currentVersion, targetVersion);
     }
     
     public override async Task UninstallAsync()
@@ -134,6 +187,13 @@ public class DexpressComputationMethod : BasePlugin, IShippingRateComputationMet
 
         //settings
         await _settingService.DeleteSettingAsync<DexpressSettings>();
+
+        //deactivate the widget
+        if (_widgetSettings.ActiveWidgetSystemNames.Contains(PluginDescriptor.SystemName))
+        {
+            _widgetSettings.ActiveWidgetSystemNames.Remove(PluginDescriptor.SystemName);
+            await _settingService.SaveSettingAsync(_widgetSettings);
+        }
 
         //locales
         await _localizationService.DeleteLocaleResourcesAsync("Plugins.Shipping.Dex");

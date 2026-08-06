@@ -12,7 +12,7 @@
 {
     @await Component.InvokeAsync(typeof(CustomerNavigationViewComponent), new { selectedTabId = CustomerNavigationEnum.Addresses })
 }
-<form asp-controller="DexpressCustomer" asp-action="AddressEdit" method="post">
+<form asp-controller="DexpressCustomer" asp-action="AddressEdit" asp-route-addressId="@Model.Address.Id" method="post">
     <div class="page account-page address-edit-page dexpress-address-page">
         <div class="page-title">
             <h1>@T("Account.MyAccount") - @T("Account.CustomerAddresses.Edit")</h1>

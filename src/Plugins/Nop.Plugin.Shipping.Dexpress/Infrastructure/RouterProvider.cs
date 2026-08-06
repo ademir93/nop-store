@@ -28,6 +28,13 @@ public class RouteProvider : IRouteProvider
             pattern: "/customer/addressedit/{addressId:min(0)}",
             defaults: new { controller = "DexpressCustomer", action = "AddressEdit" }
         );
+
+        // Public, anonymous endpoint D Express calls to push shipment status notifications
+        endpointRouteBuilder.MapControllerRoute(
+            name: "DexpressNotify",
+            pattern: "api/Notify",
+            defaults: new { controller = "DexpressNotify", action = "Notify" }
+        );
     }
     
     public int Priority => 2; // must be higher than default routes

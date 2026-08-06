@@ -99,7 +99,14 @@
         <span id="streets-loading-progress" style="display: none;" class="please-wait">@T("Common.Wait")</span>
         <span asp-validation-for="StreetId"></span>
     </div>
-    
+
+    <div class="inputs">
+        <label asp-for="Address1" asp-postfix=":">@T("Plugins.Shipping.Dex.Address.Number")</label>
+        <input asp-for="Address1" required />
+        <nop-required />
+        <span asp-validation-for="Address1"></span>
+    </div>
+
     @if (Model.CountryEnabled && Model.StateProvinceEnabled)
     {
         <div class="inputs" style="display: none;">
@@ -124,47 +131,15 @@
         </div>
     }
     
-    @if (Model.CityEnabled)
-    {
-        <div class="inputs">
-            <label asp-for="City" asp-postfix=":"></label>
-            <input asp-for="City" />
-            @if (Model.CityRequired)
-            {
-                <nop-required />
-            }
-            <span asp-validation-for="City"></span>
-        </div>
-    }
-    @if (Model.StreetAddressEnabled)
-    {
-        <div class="inputs">
-            <label asp-for="Address1" asp-postfix=":"></label>
-            <input asp-for="Address1" />
-            @if (Model.StreetAddressRequired)
-            {
-                <nop-required />
-            }
-            <span asp-validation-for="Address1"></span>
-        </div>
-    }
-    @if (Model.StreetAddress2Enabled)
-    {
-        <div class="inputs">
-            <label asp-for="Address2" asp-postfix=":"></label>
-            <input asp-for="Address2" />
-            @if (Model.StreetAddress2Required)
-            {
-                <nop-required />
-            }
-            <span asp-validation-for="Address2"></span>
-        </div>
-    }
     @if (Model.ZipPostalCodeEnabled)
     {
         <div class="inputs">
             <label asp-for="ZipPostalCode" asp-postfix=":"></label>
-            <input asp-for="ZipPostalCode" disabled="disabled"/>
+            @* readonly (not disabled) so the field's value is still posted with the form; the server
+               overwrites it from the selected Town's PttNo on save regardless (see
+               ApplyDexpressLocationAsync in DexpressCustomerController), so this just keeps the
+               displayed value in sync with what gets persisted *@
+            <input asp-for="ZipPostalCode" readonly="readonly"/>
             @if (Model.ZipPostalCodeRequired)
             {
                 <nop-required />
@@ -182,18 +157,6 @@
                 <nop-required />
             }
             <span asp-validation-for="PhoneNumber"></span>
-        </div>
-    }
-    @if (Model.FaxEnabled)
-    {
-        <div class="inputs">
-            <label asp-for="FaxNumber" asp-postfix=":"></label>
-            <input asp-for="FaxNumber" />
-            @if (Model.FaxRequired)
-            {
-                <nop-required />
-            }
-            <span asp-validation-for="FaxNumber"></span>
         </div>
     }
     <input type="hidden" name="Address.CountryId" value="198" />

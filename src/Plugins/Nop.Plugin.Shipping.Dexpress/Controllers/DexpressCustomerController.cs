@@ -1,4 +1,5 @@
 ﻿using System.Linq;
+using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Nop.Core;
@@ -19,6 +20,10 @@ namespace Nop.Plugin.Shipping.Dexpress.Controllers;
 
 public class DexpressCustomerController : BasePublicController
 {
+    //required Serbian phone format: 381 + landline (381[1-9] + 7-8 digits) or mobile (38167 + 6-8 digits)
+    private static readonly Regex _phoneRegex =
+        new(@"^(381[1-9][0-9]{7,8}|38167[0-9]{6,8})$", RegexOptions.Compiled);
+
     protected readonly AddressSettings _addressSettings;
     protected readonly ICustomerService _customerService;
     protected readonly IWorkContext _workContext;
@@ -90,6 +95,8 @@ public class DexpressCustomerController : BasePublicController
         {
             ModelState.AddModelError("", error);
         }
+
+        await ReconcileDexpressAddressValidationAsync(model.Address);
 
         if (ModelState.IsValid)
         {
@@ -203,6 +210,8 @@ public class DexpressCustomerController : BasePublicController
             ModelState.AddModelError("", error);
         }
 
+        await ReconcileDexpressAddressValidationAsync(model.Address);
+
         if (ModelState.IsValid)
         {
             address = model.Address.ToEntity(address);
@@ -258,6 +267,35 @@ public class DexpressCustomerController : BasePublicController
     }
 
     /// <summary>
+    /// Reconciles ModelState with the Dexpress address form, which hides City/Address2/Fax and repurposes
+    /// the core Address1 column as the required "Broj" (house number). This is scoped to the two Dexpress
+    /// POST actions so the store-wide <see cref="AddressSettings"/> is left untouched: it drops any
+    /// requiredness errors the core AddressValidator raised for the hidden fields, and enforces that a
+    /// house number ("Broj" → Address1) was supplied.
+    /// </summary>
+    protected virtual async Task ReconcileDexpressAddressValidationAsync(DexpressAddressModel address)
+    {
+        //the hidden fields are not rendered; drop any validation errors so they can't block the form
+        ModelState.Remove($"{nameof(DexpressAddress.Address)}.{nameof(address.City)}");
+        ModelState.Remove($"{nameof(DexpressAddress.Address)}.{nameof(address.Address2)}");
+        ModelState.Remove($"{nameof(DexpressAddress.Address)}.{nameof(address.FaxNumber)}");
+
+        //clear the core Address1 error (message/requiredness depends on store-wide settings) and enforce
+        //"Broj" required here instead, so the rule is owned by the plugin and not by AddressSettings
+        ModelState.Remove($"{nameof(DexpressAddress.Address)}.{nameof(address.Address1)}");
+        if (string.IsNullOrWhiteSpace(address.Address1))
+            ModelState.AddModelError($"{nameof(DexpressAddress.Address)}.{nameof(address.Address1)}",
+                await _localizationService.GetResourceAsync("Plugins.Shipping.Dex.Address.Number"));
+
+        //enforce the required Serbian phone format; the plugin owns the message so it renders under the input
+        ModelState.Remove($"{nameof(DexpressAddress.Address)}.{nameof(address.PhoneNumber)}");
+        var phone = address.PhoneNumber?.Trim();
+        if (string.IsNullOrEmpty(phone) || !_phoneRegex.IsMatch(phone))
+            ModelState.AddModelError($"{nameof(DexpressAddress.Address)}.{nameof(address.PhoneNumber)}",
+                await _localizationService.GetResourceAsync("Plugins.Shipping.Dex.Address.PhoneNumberInvalid"));
+    }
+
+    /// <summary>
     /// Maps the selected Dexpress municipality/town/street onto the core Address so it passes
     /// IAddressService.IsAddressValidAsync (checkout only lists addresses that pass it): the town
     /// supplies City/ZipPostalCode, and the street name is prefixed onto the free-text house
@@ -298,7 +336,7 @@ public class DexpressCustomerController : BasePublicController
     public virtual async Task<IActionResult> GetTownsByMunicipalityId(int municipalityId)
     {
         var towns = await _dexpressService.GetTownsByMunicipalityIdAsync(municipalityId);
-        var result = towns.Select(x => new { id = x.TId, name = x.Name, ZipPostalCode = x.PttNo }).ToList();
+        var result = towns.Select(x => new { id = x.TId, name = x.Name, pttNo = x.PttNo }).ToList();
         return Json(result);
     }
     
