@@ -1,4 +1,5 @@
 ﻿using Microsoft.AspNetCore.Mvc;
+using Nop.Core;
 using Nop.Plugin.Shipping.Dexpress.Models;
 using Nop.Plugin.Shipping.Dexpress.Services;
 using Nop.Services.Configuration;
@@ -18,6 +19,7 @@ public class DexpressController : BasePluginController
 {
     private readonly ILocalizationService _localizationService;
     private readonly IDexpressService _dexpressService;
+    private readonly IDexpressLabelService _labelService;
     private readonly IPermissionService _permissionService;
     private readonly ISettingService _settingService;
     private readonly INotificationService _notificationService;
@@ -26,6 +28,7 @@ public class DexpressController : BasePluginController
     public DexpressController(
         ILocalizationService localizationService,
         IDexpressService dexpressService,
+        IDexpressLabelService labelService,
         IPermissionService permissionService,
         ISettingService settingService,
         INotificationService notificationService,
@@ -33,6 +36,7 @@ public class DexpressController : BasePluginController
     {
         _localizationService = localizationService;
         _dexpressService = dexpressService;
+        _labelService = labelService;
         _permissionService = permissionService;
         _settingService = settingService;
         _notificationService = notificationService;
@@ -100,5 +104,20 @@ public class DexpressController : BasePluginController
         _notificationService.SuccessNotification(await _localizationService.GetResourceAsync("Admin.Plugins.Saved"));
 
         return await Configure();
+    }
+
+    /// <summary>
+    /// Print-only: renders the D Express A6 address label (packaging slip) for the given shipment
+    /// from the tracking number already stored on it. Does NOT call the D Express AddShipment API.
+    /// </summary>
+    [HttpGet]
+    [CheckPermission(StandardPermission.Orders.SHIPMENTS_VIEW)]
+    public async Task<IActionResult> PrintLabel(int shipmentId)
+    {
+        var bytes = await _labelService.GenerateLabelPdfAsync(shipmentId);
+        if (bytes == null)
+            return NotFound();
+
+        return File(bytes, MimeTypes.ApplicationPdf, $"dexpress-label-{shipmentId}.pdf");
     }
 }

@@ -11,6 +11,7 @@ public class NopStartup : INopStartup
     public virtual void ConfigureServices(IServiceCollection services, IConfiguration configuration)
     {
         services.AddScoped<IDexpressService, DexpressService>();
+        services.AddScoped<IDexpressLabelService, DexpressLabelService>();
     }
 
     public void Configure(IApplicationBuilder application)

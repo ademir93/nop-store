@@ -159,6 +159,7 @@ public class DexpressComputationMethod : BasePlugin, IShippingRateComputationMet
             ["Plugins.Shipping.Dex.Address.NumberofStreet"] = "Broj ulice",
             ["Plugins.Shipping.Dex.Address.Number"] = "Broj",
             ["Plugins.Shipping.Dex.Address.PhoneNumberInvalid"] = "Neispravan format broja telefona. Primer: 381641234567.",
+            ["Plugins.Shipping.Dexpress.PrintLabel"] = "Print packaging slip",
         });
 
         //activate the widget so the shipment-details notify-events table renders
