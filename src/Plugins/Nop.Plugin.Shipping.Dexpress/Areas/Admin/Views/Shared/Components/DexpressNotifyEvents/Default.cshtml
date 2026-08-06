@@ -1,49 +1,63 @@
 @model IList<Nop.Plugin.Shipping.Dexpress.Domain.DexpressNotifyEvent>
 
-<div class="card card-default">
-    <div class="card-header">
-        Dexpress notifications
-    </div>
-    <div class="card-body">
-        @if (Model == null || Model.Count == 0)
-        {
-            <div class="text-muted">No Dexpress notifications received for this order yet.</div>
-        }
-        else
-        {
-            <div class="table-responsive">
-                <table class="table table-bordered table-hover">
-                    <thead>
-                        <tr>
-                            <th>Id</th>
-                            <th>nID</th>
-                            <th>Code</th>
-                            <th>cc</th>
-                            <th>rID</th>
-                            <th>sID</th>
-                            <th>dt</th>
-                            <th>Received (UTC)</th>
-                            <th>Processed</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        @foreach (var e in Model)
-                        {
-                            <tr>
-                                <td>@e.Id</td>
-                                <td>@e.NID</td>
-                                <td>@e.Code</td>
-                                <td>@e.Cc</td>
-                                <td>@e.RID</td>
-                                <td>@e.SID</td>
-                                <td>@e.Dt</td>
-                                <td>@e.CreatedOnUtc.ToString("yyyy-MM-dd HH:mm:ss")</td>
-                                <td>@(e.Processed ? "Yes" : "No")</td>
-                            </tr>
-                        }
-                    </tbody>
-                </table>
+@*Button rendered into the shipment-details header zone; opens a modal with the D Express notify data.*@
+<button type="button" class="btn btn-info" data-toggle="modal" data-target="#dexpress-shipping-events-window">
+    <i class="fas fa-truck"></i>
+    View Shipping Events
+</button>
+
+<div id="dexpress-shipping-events-window" class="modal fade" tabindex="-1" role="dialog" aria-labelledby="dexpress-shipping-events-title">
+    <div class="modal-dialog modal-lg" role="document">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="dexpress-shipping-events-title">Dexpress Shipping Events</h4>
+                <button type="button" class="close" data-dismiss="modal" aria-label="Close"><span aria-hidden="true">&times;</span></button>
             </div>
-        }
+            <div class="modal-body">
+                @if (Model == null || Model.Count == 0)
+                {
+                    <div class="text-muted">No Dexpress notifications received for this order yet.</div>
+                }
+                else
+                {
+                    <div class="table-responsive">
+                        <table class="table table-bordered table-hover">
+                            <thead>
+                                <tr>
+                                    <th>Id</th>
+                                    <th>nID</th>
+                                    <th>Code</th>
+                                    <th>cc</th>
+                                    <th>rID</th>
+                                    <th>sID</th>
+                                    <th>dt</th>
+                                    <th>Received (UTC)</th>
+                                    <th>Processed</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var e in Model)
+                                {
+                                    <tr>
+                                        <td>@e.Id</td>
+                                        <td>@e.NID</td>
+                                        <td>@e.Code</td>
+                                        <td>@e.Cc</td>
+                                        <td>@e.RID</td>
+                                        <td>@e.SID</td>
+                                        <td>@e.Dt</td>
+                                        <td>@e.CreatedOnUtc.ToString("yyyy-MM-dd HH:mm:ss")</td>
+                                        <td>@(e.Processed ? "Yes" : "No")</td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                }
+            </div>
+            <div class="modal-footer">
+                <span class="btn btn-default" data-dismiss="modal">Close</span>
+            </div>
+        </div>
     </div>
 </div>
