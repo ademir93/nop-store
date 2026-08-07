@@ -58,4 +58,7 @@ public record ConfigurationModel : BaseNopModel
 
     [NopResourceDisplayName("Plugins.Shipping.Dex.Fields.BuyOutAccount")]
     public string BuyOutAccount { get; set; }
+
+    [NopResourceDisplayName("Plugins.Shipping.Dex.Fields.ShippingPrice")]
+    public decimal ShippingPrice { get; set; }
 }

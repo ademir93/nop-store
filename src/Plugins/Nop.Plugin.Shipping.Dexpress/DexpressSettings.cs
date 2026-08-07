@@ -41,4 +41,6 @@ public class DexpressSettings : ISettings
 
     //bank account used for the cash-on-delivery payout (otkupnina)
     public string BuyOutAccount { get; set; }
+
+    public decimal ShippingPrice { get; set; }
 }

@@ -66,7 +66,8 @@ public class DexpressController : BasePluginController
             DeliveryTypeId = _dexpressSettings.DeliveryTypeId,
             PaymentBy = _dexpressSettings.PaymentBy,
             PaymentType = _dexpressSettings.PaymentType,
-            BuyOutAccount = _dexpressSettings.BuyOutAccount
+            BuyOutAccount = _dexpressSettings.BuyOutAccount,
+            ShippingPrice = _dexpressSettings.ShippingPrice
         };
 
         return View("~/Plugins/Shipping.Dexpress/Views/Configure.cshtml", model);
@@ -97,6 +98,7 @@ public class DexpressController : BasePluginController
         _dexpressSettings.PaymentBy = model.PaymentBy;
         _dexpressSettings.PaymentType = model.PaymentType;
         _dexpressSettings.BuyOutAccount = model.BuyOutAccount;
+        _dexpressSettings.ShippingPrice = model.ShippingPrice;
 
 
         await _settingService.SaveSettingAsync(_dexpressSettings);

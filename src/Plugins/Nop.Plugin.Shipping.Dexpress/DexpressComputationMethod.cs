@@ -150,6 +150,8 @@ public class DexpressComputationMethod : BasePlugin, IShippingRateComputationMet
             ["Plugins.Shipping.Dex.Fields.PaymentType.Hint"] = "Specify the postage payment type (PaymentType). Default is 2.",
             ["Plugins.Shipping.Dex.Fields.BuyOutAccount"] = "Buy-out account",
             ["Plugins.Shipping.Dex.Fields.BuyOutAccount.Hint"] = "Bank account for the cash-on-delivery payout (otkupnina).",
+            ["Plugins.Shipping.Dex.Fields.ShippingPrice"] = "Shipping price",
+            ["Plugins.Shipping.Dex.Fields.ShippingPrice.Hint"] = "The flat shipping rate charged to the customer.",
             ["Plugins.Shipping.Dex.Address.Municipality"] = "Grad",
             ["Plugins.Shipping.Dex.Address.Town"] = "Opština",
             ["Plugins.Shipping.Dex.Address.Street"] = "Ulica",
@@ -175,6 +177,13 @@ public class DexpressComputationMethod : BasePlugin, IShippingRateComputationMet
     public override async Task UpdateAsync(string currentVersion, string targetVersion)
     {
         await EnsureWidgetActiveAsync();
+
+        //register locale resources added after the initial install so existing stores pick them up
+        await _localizationService.AddOrUpdateLocaleResourceAsync(new Dictionary<string, string>
+        {
+            ["Plugins.Shipping.Dex.Fields.ShippingPrice"] = "Shipping price",
+            ["Plugins.Shipping.Dex.Fields.ShippingPrice.Hint"] = "The flat shipping rate charged to the customer.",
+        });
 
         await base.UpdateAsync(currentVersion, targetVersion);
     }

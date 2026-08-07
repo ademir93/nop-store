@@ -129,7 +129,7 @@ public class DexpressService : IDexpressService
             shippingOptions.TransitDays = 1;
             shippingOptions.DisplayOrder = 0;
             shippingOptions.Description = string.Empty;
-            shippingOptions.Rate = 0; //price of shippment
+            shippingOptions.Rate = _dexpressSettings.ShippingPrice; //flat shipping price from plugin settings
 
             return (shippingOptions, "");
         }
