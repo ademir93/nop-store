@@ -259,6 +259,7 @@ public class DexpressLabelService : IDexpressLabelService
             AddDetailRow(leftDetails, "Usluga plaća:", PaymentByLabel(_dexpressSettings.PaymentBy), Bold(7f), Regular(7f));
             AddDetailRow(leftDetails, "Povratna dokumentacija:", "-", Bold(7f), Regular(7f));
             AddDetailRow(leftDetails, "Otkupnina:", otkupnina, Bold(7f), Regular(7f));
+            AddDetailRow(leftDetails, "Vrednost:", order == null ? "-" : Money(order.OrderTotal), Bold(7f), Regular(7f));
             AddDetailRow(leftDetails, "Sadržaj:", "Roba", Bold(7f), Regular(7f));
             AddDetailRow(leftDetails, "Masa:", masa, Bold(7f), Regular(7f));
             detailsTable.AddCell(new PdfPCell(leftDetails) { Border = Box, Padding = 3f });
