@@ -1,4 +1,13 @@
-@model IList<Nop.Plugin.Shipping.Dexpress.Domain.DexpressNotifyEvent>
+@model Nop.Plugin.Shipping.Dexpress.Models.DexpressShipmentButtonsModel
+
+@*Print the D Express address label (packaging slip) for this shipment - print only, no API call.*@
+@if (Model.ShipmentId > 0 && !string.IsNullOrEmpty(Model.TrackingNumber))
+{
+    <a asp-area="Admin" asp-controller="Dexpress" asp-action="PrintLabel" asp-route-shipmentId="@Model.ShipmentId" target="_blank" class="btn btn-info">
+        <i class="far fa-file-pdf"></i>
+        @T("Plugins.Shipping.Dexpress.PrintLabel")
+    </a>
+}
 
 @*Button rendered into the shipment-details header zone; opens a modal with the D Express notify data.*@
 <button type="button" class="btn btn-info" data-toggle="modal" data-target="#dexpress-shipping-events-window">
@@ -14,7 +23,7 @@
                 <button type="button" class="close" data-dismiss="modal" aria-label="Close"><span aria-hidden="true">&times;</span></button>
             </div>
             <div class="modal-body">
-                @if (Model == null || Model.Count == 0)
+                @if (Model.Events == null || Model.Events.Count == 0)
                 {
                     <div class="text-muted">No Dexpress notifications received for this order yet.</div>
                 }
@@ -36,7 +45,7 @@
                                 </tr>
                             </thead>
                             <tbody>
-                                @foreach (var e in Model)
+                                @foreach (var e in Model.Events)
                                 {
                                     <tr>
                                         <td>@e.Id</td>

@@ -1,10 +1,12 @@
 ﻿using Nop.Core;
 using Nop.Core.Domain.Cms;
+using Nop.Core.Domain.Messages;
 using Nop.Plugin.Shipping.Dexpress.Components;
 using Nop.Plugin.Shipping.Dexpress.Services;
 using Nop.Services.Cms;
 using Nop.Services.Configuration;
 using Nop.Services.Localization;
+using Nop.Services.Messages;
 using Nop.Services.Plugins;
 using Nop.Services.ScheduleTasks;
 using Nop.Services.Shipping;
@@ -21,6 +23,11 @@ public class DexpressComputationMethod : BasePlugin, IShippingRateComputationMet
     private readonly ISettingService _settingService;
     private readonly IWebHelper _webHelper;
     private readonly WidgetSettings _widgetSettings;
+    private readonly IMessageTemplateService _messageTemplateService;
+    private readonly IEmailAccountService _emailAccountService;
+    private readonly EmailAccountSettings _emailAccountSettings;
+    private readonly ILanguageService _languageService;
+    private readonly DexpressSettings _dexpressSettings;
 
     public DexpressComputationMethod(
         ILocalizationService localizationService,
@@ -28,7 +35,12 @@ public class DexpressComputationMethod : BasePlugin, IShippingRateComputationMet
         IScheduleTaskService scheduleTaskService,
         ISettingService settingService,
         IWebHelper webHelper,
-        WidgetSettings widgetSettings)
+        WidgetSettings widgetSettings,
+        IMessageTemplateService messageTemplateService,
+        IEmailAccountService emailAccountService,
+        EmailAccountSettings emailAccountSettings,
+        ILanguageService languageService,
+        DexpressSettings dexpressSettings)
     {
         _localizationService = localizationService;
         _dexpressService = dexpressService;
@@ -36,6 +48,63 @@ public class DexpressComputationMethod : BasePlugin, IShippingRateComputationMet
         _settingService = settingService;
         _webHelper = webHelper;
         _widgetSettings = widgetSettings;
+        _messageTemplateService = messageTemplateService;
+        _emailAccountService = emailAccountService;
+        _emailAccountSettings = emailAccountSettings;
+        _languageService = languageService;
+        _dexpressSettings = dexpressSettings;
+    }
+
+    /// <summary>
+    /// Seeds everything the customer status-notification feature needs: the per-code status labels,
+    /// the config-UI captions and the message template itself. Called from BOTH install and update so
+    /// stores that already had the plugin pick the data up on a version bump. Every step is idempotent.
+    /// </summary>
+    protected virtual async Task AddStatusNotificationDataAsync()
+    {
+        //status labels - the English names apply to all languages...
+        var englishStatuses = DexpressStatusCodes.EnglishNames
+            .ToDictionary(status => DexpressStatusCodes.GetLocaleKey(status.Key), status => status.Value);
+        await _localizationService.AddOrUpdateLocaleResourceAsync(englishStatuses);
+
+        //...and are then overridden per Serbian language, since the shop's customers read Serbian
+        var serbianStatuses = DexpressStatusCodes.SerbianNames
+            .ToDictionary(status => DexpressStatusCodes.GetLocaleKey(status.Key), status => status.Value);
+
+        foreach (var language in await _languageService.GetAllLanguagesAsync(showHidden: true))
+        {
+            if (language.LanguageCulture?.StartsWith("sr", StringComparison.InvariantCultureIgnoreCase) ?? false)
+                await _localizationService.AddOrUpdateLocaleResourceAsync(serbianStatuses, language.Id);
+        }
+
+        //config UI captions + the admin message-template grid description
+        await _localizationService.AddOrUpdateLocaleResourceAsync(new Dictionary<string, string>
+        {
+            ["Plugins.Shipping.Dex.Fields.NotifyCustomerOnStatusChange"] = "Notify customer on status change",
+            ["Plugins.Shipping.Dex.Fields.NotifyCustomerOnStatusChange.Hint"] = "Check to email the customer whenever D Express reports a new shipment status.",
+            ["Plugins.Shipping.Dex.Fields.CustomerNotifyStatusCodes"] = "Notifiable status codes",
+            ["Plugins.Shipping.Dex.Fields.CustomerNotifyStatusCodes.Hint"] = "Comma-separated list of D Express status codes that trigger a customer email. Leave blank to use the default set.",
+            [$"Admin.ContentManagement.MessageTemplates.Description.{DexpressDefaults.SHIPMENT_STATUS_CHANGED_CUSTOMER_NOTIFICATION}"] = "This message template is used to notify a customer that the D Express shipment status has changed",
+        });
+
+        //message template - only inserted when absent so an owner's edits are never overwritten
+        var existingTemplates = await _messageTemplateService.GetMessageTemplatesByNameAsync(DexpressDefaults.SHIPMENT_STATUS_CHANGED_CUSTOMER_NOTIFICATION);
+        if (existingTemplates?.Any() ?? false)
+            return;
+
+        var eaGeneral = await _emailAccountService.GetEmailAccountByIdAsync(_emailAccountSettings.DefaultEmailAccountId)
+            ?? (await _emailAccountService.GetAllEmailAccountsAsync()).FirstOrDefault()
+            ?? throw new Exception("Default email account cannot be loaded");
+
+        await _messageTemplateService.InsertMessageTemplateAsync(new MessageTemplate
+        {
+            Name = DexpressDefaults.SHIPMENT_STATUS_CHANGED_CUSTOMER_NOTIFICATION,
+            //%Order.OrderNumber% resolves to the order's CustomOrderNumber - the number the customer sees
+            Subject = "%Store.Name%. Shipment status update for order #%Order.OrderNumber%",
+            Body = $"<p>{Environment.NewLine}<a href=\"%Store.URL%\">%Store.Name%</a>{Environment.NewLine}<br />{Environment.NewLine}<br />{Environment.NewLine}Hello %Order.CustomerFullName%!,{Environment.NewLine}<br />{Environment.NewLine}The delivery status of your order has changed.{Environment.NewLine}<br />{Environment.NewLine}<br />{Environment.NewLine}Order Number: %Order.OrderNumber%{Environment.NewLine}<br />{Environment.NewLine}Shipment Code: %Dexpress.ShipmentCode%{Environment.NewLine}<br />{Environment.NewLine}New Status: %Dexpress.StatusName% (%Dexpress.StatusCode%){Environment.NewLine}<br />{Environment.NewLine}Status Date: %Dexpress.EventDate%{Environment.NewLine}<br />{Environment.NewLine}<br />{Environment.NewLine}Thank you,{Environment.NewLine}<br />{Environment.NewLine}%Store.Name%{Environment.NewLine}</p>{Environment.NewLine}",
+            IsActive = true,
+            EmailAccountId = eaGeneral.Id
+        });
     }
 
     /// <summary>
@@ -110,7 +179,13 @@ public class DexpressComputationMethod : BasePlugin, IShippingRateComputationMet
                 Seconds = DexpressDefaults.SynchronizationTask.Period,
             });
         }
-        
+
+        //settings defaults - the feature ships enabled with the curated code set so a fresh install
+        //already behaves sensibly without a trip to the configuration page
+        _dexpressSettings.NotifyCustomerOnStatusChange = true;
+        _dexpressSettings.CustomerNotifyStatusCodes = DexpressDefaults.DEFAULT_CUSTOMER_NOTIFY_STATUS_CODES;
+        await _settingService.SaveSettingAsync(_dexpressSettings);
+
         //locales
         await _localizationService.AddOrUpdateLocaleResourceAsync(new Dictionary<string, string>
         {
@@ -150,6 +225,8 @@ public class DexpressComputationMethod : BasePlugin, IShippingRateComputationMet
             ["Plugins.Shipping.Dex.Fields.PaymentType.Hint"] = "Specify the postage payment type (PaymentType). Default is 2.",
             ["Plugins.Shipping.Dex.Fields.BuyOutAccount"] = "Buy-out account",
             ["Plugins.Shipping.Dex.Fields.BuyOutAccount.Hint"] = "Bank account for the cash-on-delivery payout (otkupnina).",
+            ["Plugins.Shipping.Dex.Fields.ShippingPrice"] = "Shipping price",
+            ["Plugins.Shipping.Dex.Fields.ShippingPrice.Hint"] = "The flat shipping rate charged to the customer.",
             ["Plugins.Shipping.Dex.Address.Municipality"] = "Grad",
             ["Plugins.Shipping.Dex.Address.Town"] = "Opština",
             ["Plugins.Shipping.Dex.Address.Street"] = "Ulica",
@@ -159,7 +236,11 @@ public class DexpressComputationMethod : BasePlugin, IShippingRateComputationMet
             ["Plugins.Shipping.Dex.Address.NumberofStreet"] = "Broj ulice",
             ["Plugins.Shipping.Dex.Address.Number"] = "Broj",
             ["Plugins.Shipping.Dex.Address.PhoneNumberInvalid"] = "Neispravan format broja telefona. Primer: 381641234567.",
+            ["Plugins.Shipping.Dexpress.PrintLabel"] = "Print packaging slip",
         });
+
+        //status labels, config-UI captions and the customer notification message template
+        await AddStatusNotificationDataAsync();
 
         //activate the widget so the shipment-details notify-events table renders
         await EnsureWidgetActiveAsync();
@@ -174,6 +255,28 @@ public class DexpressComputationMethod : BasePlugin, IShippingRateComputationMet
     public override async Task UpdateAsync(string currentVersion, string targetVersion)
     {
         await EnsureWidgetActiveAsync();
+
+        //register locale resources added after the initial install so existing stores pick them up
+        await _localizationService.AddOrUpdateLocaleResourceAsync(new Dictionary<string, string>
+        {
+            ["Plugins.Shipping.Dex.Fields.ShippingPrice"] = "Shipping price",
+            ["Plugins.Shipping.Dex.Fields.ShippingPrice.Hint"] = "The flat shipping rate charged to the customer.",
+        });
+
+        await AddStatusNotificationDataAsync();
+
+        //InstallAsync seeds these settings, but a store that already had the plugin never ran it again -
+        //it would upgrade with NotifyCustomerOnStatusChange == false and the feature dead despite the
+        //template and resources being in place. A blank CSV is the reliable "never configured" signal,
+        //because the settings row predates this feature and the config UI always writes a non-blank list.
+        //Do NOT turn this into an unconditional overwrite: that would stomp a deliberate opt-out by an
+        //owner who already disabled the notifications.
+        if (string.IsNullOrWhiteSpace(_dexpressSettings.CustomerNotifyStatusCodes))
+        {
+            _dexpressSettings.NotifyCustomerOnStatusChange = true;
+            _dexpressSettings.CustomerNotifyStatusCodes = DexpressDefaults.DEFAULT_CUSTOMER_NOTIFY_STATUS_CODES;
+            await _settingService.SaveSettingAsync(_dexpressSettings);
+        }
 
         await base.UpdateAsync(currentVersion, targetVersion);
     }
@@ -195,8 +298,15 @@ public class DexpressComputationMethod : BasePlugin, IShippingRateComputationMet
             await _settingService.SaveSettingAsync(_widgetSettings);
         }
 
-        //locales
+        //message template
+        var messageTemplates = await _messageTemplateService.GetMessageTemplatesByNameAsync(DexpressDefaults.SHIPMENT_STATUS_CHANGED_CUSTOMER_NOTIFICATION);
+        foreach (var messageTemplate in messageTemplates ?? new List<MessageTemplate>())
+            await _messageTemplateService.DeleteMessageTemplateAsync(messageTemplate);
+
+        //locales - the "Plugins.Shipping.Dex" prefix already covers both the field captions and the
+        //status keys ("Plugins.Shipping.Dexpress.Status.*"), so only the admin grid description is extra
         await _localizationService.DeleteLocaleResourcesAsync("Plugins.Shipping.Dex");
+        await _localizationService.DeleteLocaleResourceAsync($"Admin.ContentManagement.MessageTemplates.Description.{DexpressDefaults.SHIPMENT_STATUS_CHANGED_CUSTOMER_NOTIFICATION}");
 
         await base.UninstallAsync();
     }

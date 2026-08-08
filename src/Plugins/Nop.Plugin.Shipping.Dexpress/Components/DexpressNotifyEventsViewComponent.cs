@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Mvc;
+using Nop.Plugin.Shipping.Dexpress.Models;
 using Nop.Plugin.Shipping.Dexpress.Services;
 using Nop.Web.Areas.Admin.Models.Orders;
 using Nop.Web.Framework.Components;
@@ -26,6 +27,13 @@ public class DexpressNotifyEventsViewComponent : NopViewComponent
 
         var events = await _dexpressService.GetNotifyEventsByOrderIdAsync(shipment.OrderId);
 
-        return View("~/Plugins/Shipping.Dexpress/Areas/Admin/Views/Shared/Components/DexpressNotifyEvents/Default.cshtml", events);
+        var model = new DexpressShipmentButtonsModel
+        {
+            ShipmentId = shipment.Id,
+            TrackingNumber = shipment.TrackingNumber,
+            Events = events
+        };
+
+        return View("~/Plugins/Shipping.Dexpress/Areas/Admin/Views/Shared/Components/DexpressNotifyEvents/Default.cshtml", model);
     }
 }

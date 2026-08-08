@@ -56,7 +56,7 @@ public class DexpressNotifyController : Controller
         try
         {
             //insert verbatim FIRST; matching the event to the local shipment happens in a later step
-            await _dexpressService.InsertNotifyEventAsync(new DexpressNotifyEvent
+            var notifyEvent = await _dexpressService.InsertNotifyEventAsync(new DexpressNotifyEvent
             {
                 Cc = cc,
                 NID = nID,
@@ -67,6 +67,25 @@ public class DexpressNotifyController : Controller
                 CreatedOnUtc = DateTime.UtcNow,
                 Processed = false
             });
+
+            //emailing the customer must never affect the reply - D Express pauses after 10 consecutive ERRORs,
+            //and the event is already safely stored, so a failure here is logged and swallowed
+            try
+            {
+                await _dexpressService.ProcessNotifyEventAsync(notifyEvent);
+            }
+            catch (Exception ex)
+            {
+                try
+                {
+                    await _logger.ErrorAsync($"Dexpress Notify processing failed (nID={nID}): {ex.Message}", ex);
+                }
+                catch
+                {
+                    //the reply contract outranks the log: letting a failing logger escape would turn an
+                    //already-stored event into an "ERROR" reply and make D Express re-send it
+                }
+            }
 
             return Content("OK", "text/plain");
         }

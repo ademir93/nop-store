@@ -174,6 +174,33 @@
                     </div>
                 </div>
                 <div class="form-group row">
+                    <div class="col-md-3">
+                        <nop-label asp-for="ShippingPrice"/>
+                    </div>
+                    <div class="col-md-9">
+                        <nop-editor asp-for="ShippingPrice"/>
+                        <span asp-validation-for="ShippingPrice"></span>
+                    </div>
+                </div>
+                <div class="form-group row">
+                    <div class="col-md-3">
+                        <nop-label asp-for="NotifyCustomerOnStatusChange"/>
+                    </div>
+                    <div class="col-md-9">
+                        <nop-editor asp-for="NotifyCustomerOnStatusChange"/>
+                        <span asp-validation-for="NotifyCustomerOnStatusChange"></span>
+                    </div>
+                </div>
+                <div class="form-group row">
+                    <div class="col-md-3">
+                        <nop-label asp-for="CustomerNotifyStatusCodes"/>
+                    </div>
+                    <div class="col-md-9">
+                        <nop-editor asp-for="CustomerNotifyStatusCodes"/>
+                        <span asp-validation-for="CustomerNotifyStatusCodes"></span>
+                    </div>
+                </div>
+                <div class="form-group row">
                     <div class="col-md-9 offset-md-3">
                         <button type="submit" name="save" class="btn btn-primary">@T("Admin.Common.Save")</button>
                     </div>
