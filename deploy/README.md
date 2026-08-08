@@ -20,8 +20,9 @@ own database. All containers talk over the `nopnet` docker network.
    - ensures the `nopnet` network and the shared SQL Server are up,
    - rebuilds the app image from the repo `Dockerfile`,
    - recreates the environment's container on its port,
-   - keeps `App_Data`, `Plugins` and uploaded images in named volumes so data
-     and install state survive every redeploy.
+   - keeps `App_Data` and uploaded images in named volumes so data and install
+     state survive every redeploy (plugins are baked into the image at build
+     time, so they are replaced on every redeploy).
 
 ---
 
