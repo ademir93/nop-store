@@ -1,0 +1,9 @@
+bin/
+obj/
+*.user
+*.suo
+*.log
+.vs/
+.DS_Store
+.vscode/
+.idea/
