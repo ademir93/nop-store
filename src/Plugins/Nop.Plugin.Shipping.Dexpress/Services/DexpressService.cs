@@ -48,6 +48,7 @@ public class DexpressService : IDexpressService
     private readonly AddressSettings _addressSettings;
     private readonly IAddressService _addressService;
     private readonly IOrderService _orderService;
+    private readonly DexpressMessageService _dexpressMessageService;
 
     private string _dexApiUrl;
     private string _username;
@@ -76,7 +77,8 @@ public class DexpressService : IDexpressService
         IAddressModelFactory addressModelFactory,
         AddressSettings addressSettings,
         IAddressService addressService,
-        IOrderService orderService
+        IOrderService orderService,
+        DexpressMessageService dexpressMessageService
         )
     {
         _logger = logger;
@@ -98,6 +100,7 @@ public class DexpressService : IDexpressService
         _addressSettings = addressSettings;
         _addressService = addressService;
         _orderService = orderService;
+        _dexpressMessageService = dexpressMessageService;
 
         _dexApiUrl = _dexpressSettings.ApiUrl;
         _username = _dexpressSettings.Username;
@@ -642,6 +645,207 @@ public class DexpressService : IDexpressService
             .Where(e => references.Contains(e.RID))
             .OrderByDescending(e => e.CreatedOnUtc)
             .ToListAsync();
+    }
+
+    /// <summary>
+    /// Interprets an already-stored notify event and, when it is one the customer cares about,
+    /// emails them the new shipment status. Runs AFTER the verbatim insert on purpose so that a
+    /// failure here can never cost D Express its "OK" reply.
+    /// </summary>
+    public virtual async Task ProcessNotifyEventAsync(DexpressNotifyEvent notifyEvent)
+    {
+        if (notifyEvent == null)
+            return;
+
+        //the feature is off: leave the event unprocessed so it can still be picked up if it is turned on
+        if (!_dexpressSettings.NotifyCustomerOnStatusChange)
+            return;
+
+        //an unknown/unparseable code was still evaluated - mark it processed so it is not retried forever
+        if (!DexpressStatusCodes.TryParse(notifyEvent.Code, out var statusCode))
+        {
+            await MarkNotifyEventProcessedAsync(notifyEvent);
+            return;
+        }
+
+        if (!GetCustomerNotifyStatusCodes().Contains(statusCode))
+        {
+            //a known but deliberately non-notifiable status: evaluated, nothing to send
+            await MarkNotifyEventProcessedAsync(notifyEvent);
+            return;
+        }
+
+        //D Express re-sends unsent events after a pause, so the same status can arrive more than once
+        if (await IsDuplicateNotifyEventAsync(notifyEvent))
+        {
+            await MarkNotifyEventProcessedAsync(notifyEvent);
+            return;
+        }
+
+        var order = await GetOrderByNotifyReferenceAsync(notifyEvent.RID);
+        if (order == null)
+            //deliberately left unprocessed: the event may belong to an order that is not visible yet,
+            //so keeping it pending allows a later reconciliation to pick it up
+            return;
+
+        var customer = await _customerService.GetCustomerByIdAsync(order.CustomerId);
+        var languageId = customer?.LanguageId ?? 0;
+
+        //the customer-facing label is resolved inside the message service, after it has corrected the
+        //language against the store - see SendShipmentStatusChangedCustomerNotificationAsync
+        await _dexpressMessageService.SendShipmentStatusChangedCustomerNotificationAsync(
+            order, notifyEvent, statusCode, languageId);
+
+        //audit trail so the shop owner can see what the customer was told, and when. The English name is
+        //used verbatim here on purpose: an order note is read by store staff, not by the customer, so it
+        //should not follow the customer's language - and a stable English wording keeps notes greppable
+        var noteStatusName = DexpressStatusCodes.EnglishNames.TryGetValue(statusCode, out var englishName)
+            ? englishName
+            : statusCode.ToString(CultureInfo.InvariantCulture);
+
+        await AddOrderNoteAsync(order.Id, $"D Express status {statusCode}: {noteStatusName}");
+
+        await MarkNotifyEventProcessedAsync(notifyEvent);
+    }
+
+    /// <summary>
+    /// Re-runs <see cref="ProcessNotifyEventAsync"/> over events that were stored but never acted on.
+    /// D Express only re-sends events it never got an "OK" for, and the notify endpoint always replies
+    /// "OK" once the row is inserted - so anything left unprocessed (feature was off, order not visible
+    /// yet, send threw) would otherwise be stranded forever.
+    /// </summary>
+    /// <param name="maxEvents">Upper bound on the events examined in one sweep</param>
+    /// <returns>
+    /// A task that represents the asynchronous operation
+    /// The task result contains the number of events successfully processed
+    /// </returns>
+    public virtual async Task<int> ReconcileUnprocessedNotifyEventsAsync(int maxEvents = 200)
+    {
+        //never sweep while the feature is off: flipping the setting on must not blast the whole backlog
+        //of events collected while it was off out to customers as a surprise batch of emails
+        if (!_dexpressSettings.NotifyCustomerOnStatusChange)
+            return 0;
+
+        var events = await _notifyEventRepository.Table
+            .Where(e => !e.Processed)
+            .OrderBy(e => e.Id)
+            .Take(maxEvents)
+            .ToListAsync();
+
+        //anything older than the cutoff is stale news; retire it instead of emailing it, so it also stops
+        //being re-scanned by every later sweep
+        var cutoffUtc = DateTime.UtcNow.AddDays(-DexpressDefaults.NOTIFY_EVENT_RECONCILE_MAX_AGE_DAYS);
+
+        var processedCount = 0;
+        foreach (var notifyEvent in events)
+        {
+            try
+            {
+                if (notifyEvent.CreatedOnUtc < cutoffUtc)
+                {
+                    await MarkNotifyEventProcessedAsync(notifyEvent);
+                    continue;
+                }
+
+                await ProcessNotifyEventAsync(notifyEvent);
+                processedCount++;
+            }
+            catch (Exception ex)
+            {
+                //one poisoned event must not abort the sweep - the rest of the backlog still deserves a try
+                await _logger.ErrorAsync(
+                    $"Dexpress notify event reconciliation failed for event {notifyEvent.Id} (nID={notifyEvent.NID}): {ex.Message}", ex);
+            }
+        }
+
+        return processedCount;
+    }
+
+    /// <summary>
+    /// Returns the configured set of notifiable status codes, falling back to the built-in defaults
+    /// when the setting is blank or contains nothing parseable.
+    /// </summary>
+    private HashSet<int> GetCustomerNotifyStatusCodes()
+    {
+        var configured = ParseStatusCodeCsv(_dexpressSettings.CustomerNotifyStatusCodes);
+
+        return configured.Count > 0
+            ? configured
+            : ParseStatusCodeCsv(DexpressDefaults.DEFAULT_CUSTOMER_NOTIFY_STATUS_CODES);
+    }
+
+    /// <summary>
+    /// Parses a comma-separated list of status codes, tolerating spaces and empty entries.
+    /// </summary>
+    private static HashSet<int> ParseStatusCodeCsv(string csv)
+    {
+        var result = new HashSet<int>();
+        if (string.IsNullOrWhiteSpace(csv))
+            return result;
+
+        foreach (var part in csv.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (int.TryParse(part, NumberStyles.Integer, CultureInfo.InvariantCulture, out var code))
+                result.Add(code);
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// True when an earlier row already represents the same notification AND was actually acted on.
+    /// Only a Processed row counts: D Express re-sends events it believes were not handled, and if the
+    /// first arrival failed (order not visible yet, send threw) the resend is the customer's only chance
+    /// to hear about the status - treating the mere existence of a prior row as a duplicate would swallow it.
+    /// nID is the carrier's own event id; when it is missing we fall back to "same reference + same code",
+    /// keeping only the earliest row (lowest Id) as the one that sends.
+    /// </summary>
+    private async Task<bool> IsDuplicateNotifyEventAsync(DexpressNotifyEvent notifyEvent)
+    {
+        if (!string.IsNullOrWhiteSpace(notifyEvent.NID))
+        {
+            //the extra RID match is defensive: the D Express documentation does not state whether nID is
+            //globally unique or only a per-shipment counter, so without it an nID collision between two
+            //different shipments could suppress a genuine notification
+            var query = _notifyEventRepository.Table
+                .Where(e => e.NID == notifyEvent.NID && e.Processed && e.Id != notifyEvent.Id);
+
+            var rid = notifyEvent.RID;
+            if (!string.IsNullOrWhiteSpace(rid))
+                query = query.Where(e => e.RID == rid);
+
+            return await query.AnyAsync();
+        }
+
+        return await _notifyEventRepository.Table
+            .AnyAsync(e => e.RID == notifyEvent.RID
+                && e.Code == notifyEvent.Code
+                && e.Processed
+                && e.Id < notifyEvent.Id);
+    }
+
+    /// <summary>
+    /// Resolves the order behind a raw D Express reference id, using the same rule we used when
+    /// sending it (CustomOrderNumber when set, otherwise the order id) - see GetNotifyEventsByOrderIdAsync.
+    /// </summary>
+    private async Task<Order> GetOrderByNotifyReferenceAsync(string reference)
+    {
+        if (string.IsNullOrWhiteSpace(reference))
+            return null;
+
+        var order = await _orderService.GetOrderByCustomOrderNumberAsync(reference);
+        if (order != null)
+            return order;
+
+        return int.TryParse(reference, NumberStyles.Integer, CultureInfo.InvariantCulture, out var orderId)
+            ? await _orderService.GetOrderByIdAsync(orderId)
+            : null;
+    }
+
+    private async Task MarkNotifyEventProcessedAsync(DexpressNotifyEvent notifyEvent)
+    {
+        notifyEvent.Processed = true;
+        await _notifyEventRepository.UpdateAsync(notifyEvent);
     }
 
     /// <summary>

@@ -61,4 +61,10 @@ public record ConfigurationModel : BaseNopModel
 
     [NopResourceDisplayName("Plugins.Shipping.Dex.Fields.ShippingPrice")]
     public decimal ShippingPrice { get; set; }
+
+    [NopResourceDisplayName("Plugins.Shipping.Dex.Fields.NotifyCustomerOnStatusChange")]
+    public bool NotifyCustomerOnStatusChange { get; set; }
+
+    [NopResourceDisplayName("Plugins.Shipping.Dex.Fields.CustomerNotifyStatusCodes")]
+    public string CustomerNotifyStatusCodes { get; set; }
 }

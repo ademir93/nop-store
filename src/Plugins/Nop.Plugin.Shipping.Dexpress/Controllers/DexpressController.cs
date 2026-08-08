@@ -67,7 +67,9 @@ public class DexpressController : BasePluginController
             PaymentBy = _dexpressSettings.PaymentBy,
             PaymentType = _dexpressSettings.PaymentType,
             BuyOutAccount = _dexpressSettings.BuyOutAccount,
-            ShippingPrice = _dexpressSettings.ShippingPrice
+            ShippingPrice = _dexpressSettings.ShippingPrice,
+            NotifyCustomerOnStatusChange = _dexpressSettings.NotifyCustomerOnStatusChange,
+            CustomerNotifyStatusCodes = _dexpressSettings.CustomerNotifyStatusCodes
         };
 
         return View("~/Plugins/Shipping.Dexpress/Views/Configure.cshtml", model);
@@ -99,6 +101,8 @@ public class DexpressController : BasePluginController
         _dexpressSettings.PaymentType = model.PaymentType;
         _dexpressSettings.BuyOutAccount = model.BuyOutAccount;
         _dexpressSettings.ShippingPrice = model.ShippingPrice;
+        _dexpressSettings.NotifyCustomerOnStatusChange = model.NotifyCustomerOnStatusChange;
+        _dexpressSettings.CustomerNotifyStatusCodes = model.CustomerNotifyStatusCodes;
 
 
         await _settingService.SaveSettingAsync(_dexpressSettings);

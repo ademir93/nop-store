@@ -43,4 +43,17 @@ public class DexpressSettings : ISettings
     public string BuyOutAccount { get; set; }
 
     public decimal ShippingPrice { get; set; }
+
+    /// <summary>
+    /// Master switch for the status-change emails. Off means inbound notify events are still stored
+    /// verbatim (the D Express contract is unaffected), they simply never produce a customer email.
+    /// </summary>
+    public bool NotifyCustomerOnStatusChange { get; set; }
+
+    /// <summary>
+    /// Comma-separated D Express status codes that are worth emailing the customer about. Kept as a
+    /// free-text CSV rather than a fixed list because D Express extends the status catalogue over time.
+    /// Blank falls back to <see cref="DexpressDefaults.DEFAULT_CUSTOMER_NOTIFY_STATUS_CODES"/>.
+    /// </summary>
+    public string CustomerNotifyStatusCodes { get; set; }
 }

@@ -23,6 +23,8 @@ public interface IDexpressService
     Task<CheckAddressResponse> CheckAddressAsync(CheckAddressRequest request, int orderId = 0);
     Task<DexpressNotifyEvent> InsertNotifyEventAsync(DexpressNotifyEvent notifyEvent);
     Task<IList<DexpressNotifyEvent>> GetNotifyEventsByOrderIdAsync(int orderId);
+    Task ProcessNotifyEventAsync(DexpressNotifyEvent notifyEvent);
+    Task<int> ReconcileUnprocessedNotifyEventsAsync(int maxEvents = 200);
     Task<bool> CheckIsOrderFlagByDexpress(IList<OrderNote> orderNotes);
     Task<DexpressOrder> GetDexpressOrderAsync(int orderId);
     Task<DexpressOrder> PostDexpressOrderAsync(DexpressOrder dexpressOrder);

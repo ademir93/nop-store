@@ -12,6 +12,10 @@ public class NopStartup : INopStartup
     {
         services.AddScoped<IDexpressService, DexpressService>();
         services.AddScoped<IDexpressLabelService, DexpressLabelService>();
+
+        //registered as the concrete type on purpose: this only ADDS a plugin notification, so the
+        //core IWorkflowMessageService registration must stay untouched
+        services.AddScoped<DexpressMessageService>();
     }
 
     public void Configure(IApplicationBuilder application)
