@@ -6,7 +6,7 @@
 #
 # Volumes are namespaced by the compose project name (-p nop-<env>), so dev and
 # prod keep completely separate App_Data (this is where nopCommerce stores its
-# connection string + install state), Plugins and uploaded images. That is what
+# connection string + install state) and uploaded images. That is what
 # gives each environment its own database on the shared SQL Server.
 services:
   app:
@@ -22,14 +22,12 @@ services:
       ASPNETCORE_ENVIRONMENT: "${ASPNETCORE_ENVIRONMENT}"
     volumes:
       - app_data:/app/App_Data
-      - app_plugins:/app/Plugins
       - app_images:/app/wwwroot/images
     networks:
       - nopnet
 
 volumes:
   app_data:
-  app_plugins:
   app_images:
 
 networks:
