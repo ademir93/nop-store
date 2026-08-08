@@ -1,0 +1,11 @@
+{
+  "Group": "Payment methods",
+  "FriendlyName": "Banca Intesa",
+  "SystemName": "Payments.Intesa",
+  "Version": "1.00",
+  "SupportedVersions": [ "4.90" ],
+  "Author": "Demir Agovic",
+  "DisplayOrder": 1,
+  "FileName": "Nop.Plugin.Payments.Intesa.dll",
+  "Description": "Banca Intesa card payments via the NestPay 3D Pay Hosting gateway. The customer is redirected to the bank-hosted payment page (3-D Secure); no card data touches the store."
+}

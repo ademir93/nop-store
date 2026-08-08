@@ -1,0 +1,856 @@
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using Microsoft.AspNetCore.Http;
+using Nop.Core;
+using Nop.Core.Domain.Directory;
+using Nop.Core.Domain.Orders;
+using Nop.Core.Domain.Payments;
+using Nop.Plugin.Payments.Intesa.Models;
+using Nop.Services.Common;
+using Nop.Services.Configuration;
+using Nop.Services.Directory;
+using Nop.Services.Logging;
+using Nop.Services.Orders;
+
+namespace Nop.Plugin.Payments.Intesa.Services;
+
+/// <summary>
+/// Represents the NestPay 3D Pay Hosting gateway service (request building, hashing, response validation)
+/// </summary>
+public class IntesaService : IIntesaService
+{
+    #region Fields
+
+    protected readonly CurrencySettings _currencySettings;
+    protected readonly IAddressService _addressService;
+    protected readonly ICountryService _countryService;
+    protected readonly ICurrencyService _currencyService;
+    protected readonly IGenericAttributeService _genericAttributeService;
+    protected readonly ILogger _logger;
+    protected readonly IOrderProcessingService _orderProcessingService;
+    protected readonly IOrderService _orderService;
+    protected readonly ISettingService _settingService;
+    protected readonly IStateProvinceService _stateProvinceService;
+    protected readonly IStoreContext _storeContext;
+    protected readonly IWebHelper _webHelper;
+
+    /// <summary>
+    /// ISO 4217 alphabetic to numeric currency code map (NestPay requires the numeric code on the wire)
+    /// </summary>
+    protected static readonly IReadOnlyDictionary<string, string> _currencyCodes =
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["RSD"] = "941",
+            ["EUR"] = "978",
+            ["USD"] = "840",
+            ["TRY"] = "949",
+            ["GBP"] = "826",
+            ["CHF"] = "756",
+            ["BAM"] = "977",
+            ["MKD"] = "807",
+            ["HUF"] = "348",
+            ["RON"] = "946",
+            ["BGN"] = "975",
+            ["CZK"] = "203",
+            ["PLN"] = "985",
+            ["SEK"] = "752",
+            ["NOK"] = "578",
+            ["DKK"] = "208",
+            ["CAD"] = "124",
+            ["AUD"] = "036",
+            ["JPY"] = "392"
+        };
+
+    /// <summary>
+    /// ISO 4217 numeric to alphabetic reverse lookup, derived from <see cref="_currencyCodes"/> so
+    /// the alpha table stays the single source of truth (declared after it: static initializers run
+    /// in textual order)
+    /// </summary>
+    protected static readonly IReadOnlyDictionary<string, string> _numericCurrencyCodes =
+        _currencyCodes.ToDictionary(pair => pair.Value, pair => pair.Key, StringComparer.Ordinal);
+
+    /// <summary>
+    /// mdStatus values for which the gateway proceeds with the payment (full 3D or half 3D)
+    /// </summary>
+    protected static readonly HashSet<string> _successfulMdStatuses = new() { "1", "2", "3", "4" };
+
+    /// <summary>
+    /// Alphabet used for the "rnd" nonce
+    /// </summary>
+    protected const string RndChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+
+    #endregion
+
+    #region Ctor
+
+    public IntesaService(CurrencySettings currencySettings,
+        IAddressService addressService,
+        ICountryService countryService,
+        ICurrencyService currencyService,
+        IGenericAttributeService genericAttributeService,
+        ILogger logger,
+        IOrderProcessingService orderProcessingService,
+        IOrderService orderService,
+        ISettingService settingService,
+        IStateProvinceService stateProvinceService,
+        IStoreContext storeContext,
+        IWebHelper webHelper)
+    {
+        _currencySettings = currencySettings;
+        _addressService = addressService;
+        _countryService = countryService;
+        _currencyService = currencyService;
+        _genericAttributeService = genericAttributeService;
+        _logger = logger;
+        _orderProcessingService = orderProcessingService;
+        _orderService = orderService;
+        _settingService = settingService;
+        _stateProvinceService = stateProvinceService;
+        _storeContext = storeContext;
+        _webHelper = webHelper;
+    }
+
+    #endregion
+
+    #region Utilities
+
+    /// <summary>
+    /// Applies the NestPay hash escaping rule to a single value: backslash first, then pipe
+    /// </summary>
+    /// <param name="value">Raw value</param>
+    /// <returns>Escaped value</returns>
+    protected static string Escape(string value)
+    {
+        return (value ?? string.Empty).Replace("\\", "\\\\").Replace("|", "\\|");
+    }
+
+    /// <summary>
+    /// Computes Base64(SHA512(utf8 bytes of plaintext))
+    /// </summary>
+    /// <param name="plaintext">The pipe-joined plaintext</param>
+    /// <returns>Base64-encoded hash</returns>
+    protected static string ComputeHash(string plaintext)
+    {
+        return Convert.ToBase64String(SHA512.HashData(Encoding.UTF8.GetBytes(plaintext)));
+    }
+
+    /// <summary>
+    /// Generates a 20-character alphanumeric nonce using a cryptographic random source
+    /// </summary>
+    /// <returns>The nonce</returns>
+    protected static string GenerateRnd()
+    {
+        return new string(RandomNumberGenerator.GetItems<char>(RndChars, 20));
+    }
+
+    /// <summary>
+    /// Formats a monetary amount exactly the way it is sent to the gateway: invariant culture,
+    /// dot decimal separator, two decimals, no grouping. This is the single shared code path used
+    /// both when building the request and when reconciling the callback echo, so the two cannot
+    /// drift (e.g. Math.Round banker's rounding vs. "0.00" away-from-zero formatting).
+    /// </summary>
+    /// <param name="value">The amount</param>
+    /// <returns>The wire-format amount string</returns>
+    protected static string FormatAmount(decimal value)
+    {
+        return value.ToString("0.00", CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>
+    /// Returns every raw POSTed value for the given field name.
+    /// IMPORTANT: ASP.NET Core's form accumulator merges keys case-insensitively (OrdinalIgnoreCase).
+    /// We POST "hash" to the gateway and the gateway echoes ALL merchant input parameters back
+    /// alongside the response "HASH", so both values land in ONE form entry (stored under whichever
+    /// casing arrived first) whose StringValues holds both values. Key casing therefore cannot
+    /// separate them: this helper deliberately returns ALL values of the (merged) case-insensitive
+    /// entry, and disambiguation happens downstream - the response hash is found by testing every
+    /// candidate against the locally computed digest, and other duplicated echoes are collapsed to
+    /// their single distinct value (see GetFormValue). A plain indexer .ToString() read would
+    /// return the values comma-joined and no comparison could ever succeed.
+    /// </summary>
+    /// <param name="form">The raw POSTed form</param>
+    /// <param name="fieldName">The field name</param>
+    /// <returns>All values posted under the name</returns>
+    protected static IReadOnlyList<string> GetFormValues(IFormCollection form, string fieldName)
+    {
+        return form.TryGetValue(fieldName, out var values)
+            ? values.Where(value => value != null).ToArray()
+            : Array.Empty<string>();
+    }
+
+    /// <summary>
+    /// Returns the single value of a POSTed field. When the gateway posts a field twice with the
+    /// same value (e.g. "rnd" is both an echoed input and a response parameter) the duplicate is
+    /// collapsed; genuinely ambiguous multi-value entries are returned merged so that every
+    /// downstream comparison fails closed.
+    /// </summary>
+    /// <param name="form">The raw POSTed form</param>
+    /// <param name="fieldName">The field name</param>
+    /// <returns>The field value (empty string when absent)</returns>
+    protected static string GetFormValue(IFormCollection form, string fieldName)
+    {
+        var values = GetFormValues(form, fieldName);
+        if (values.Count == 0)
+            return string.Empty;
+
+        var distinct = values.Distinct(StringComparer.Ordinal).ToArray();
+
+        return distinct.Length == 1 ? distinct[0] : string.Join(",", values);
+    }
+
+    /// <summary>
+    /// Builds the "ver2" request hash plaintext (spec section 3.1). The four consecutive pipes are literal:
+    /// three reserved/empty fields sit between rnd and currency.
+    /// plaintext = clientid|oid|amount|okUrl|failUrl|trantype|instalment|rnd||||currency|storeKey
+    /// </summary>
+    /// <param name="parameters">The request form fields</param>
+    /// <param name="storeKey">The secret store key</param>
+    /// <returns>Base64(SHA512) request hash</returns>
+    protected static string ComputeRequestHashVer2(IDictionary<string, string> parameters, string storeKey)
+    {
+        string get(string key) => parameters.TryGetValue(key, out var value) ? value : string.Empty;
+
+        var orderedValues = new[]
+        {
+            get(IntesaDefaults.Fields.ClientId),
+            get(IntesaDefaults.Fields.Oid),
+            get(IntesaDefaults.Fields.Amount),
+            get(IntesaDefaults.Fields.OkUrl),
+            get(IntesaDefaults.Fields.FailUrl),
+            get(IntesaDefaults.Fields.TranType),
+            get(IntesaDefaults.Fields.Instalment),
+            get(IntesaDefaults.Fields.Rnd),
+            string.Empty,
+            string.Empty,
+            string.Empty,
+            get(IntesaDefaults.Fields.Currency),
+            storeKey
+        };
+
+        var plaintext = string.Join("|", orderedValues.Select(Escape));
+
+        return ComputeHash(plaintext);
+    }
+
+    /// <summary>
+    /// Builds the "ver3" request hash (spec section 3.2): every POSTed parameter except "hash" and
+    /// "encoding", sorted by parameter name case-insensitively, escaped values joined with "|",
+    /// then "|" + escaped storeKey.
+    /// StringComparer.InvariantCultureIgnoreCase is used deliberately: it matches NestPay's published
+    /// ver3 reference implementation, and it can diverge from ordinal ordering once a field name
+    /// contains non-alphanumeric characters such as '.', '_' or '-' (e.g. the EXTRA.* fields).
+    /// </summary>
+    /// <param name="parameters">The request form fields</param>
+    /// <param name="storeKey">The secret store key</param>
+    /// <returns>Base64(SHA512) request hash</returns>
+    protected static string ComputeRequestHashVer3(IDictionary<string, string> parameters, string storeKey)
+    {
+        var orderedValues = parameters
+            .Where(pair => !pair.Key.Equals(IntesaDefaults.Fields.Hash, StringComparison.OrdinalIgnoreCase) &&
+                           !pair.Key.Equals(IntesaDefaults.Fields.Encoding, StringComparison.OrdinalIgnoreCase))
+            .OrderBy(pair => pair.Key, StringComparer.InvariantCultureIgnoreCase)
+            .Select(pair => Escape(pair.Value));
+
+        var plaintext = string.Join("|", orderedValues) + "|" + Escape(storeKey);
+
+        return ComputeHash(plaintext);
+    }
+
+    /// <summary>
+    /// Validates the response hash (spec section 5): the plaintext is built from the individually POSTed
+    /// fields named in HASHPARAMS (in order, empty string when absent), escaped and "|"-joined, then
+    /// "|" + escaped storeKey; SHA512 of it must equal the POSTed HASH, compared in constant time over
+    /// the decoded bytes. Because the "hash"/"HASH" form entries merge case-insensitively (see
+    /// GetFormValues), every posted candidate value is tried - only a value computed with the secret
+    /// storeKey can ever match, so extra candidates gain an attacker nothing.
+    /// This method runs BEFORE any database write keyed on the request and logs at most one terse
+    /// fixed-string entry per failure, so an unauthenticated caller cannot flood the log with
+    /// reflected content.
+    /// </summary>
+    /// <param name="form">The raw POSTed form</param>
+    /// <param name="storeKey">The secret store key</param>
+    /// <returns>
+    /// A task that represents the asynchronous operation
+    /// The task result contains true when the hash is valid
+    /// </returns>
+    protected virtual async Task<bool> ValidateResponseHashAsync(IFormCollection form, string storeKey)
+    {
+        var hashParams = GetFormValue(form, IntesaDefaults.Fields.HashParams);
+        var postedHashes = GetFormValues(form, IntesaDefaults.Fields.ResponseHash);
+
+        //NOTE: validation depends on the gateway posting HASHPARAMS. If the bank's ver3 responses
+        //ever omit it, every callback would be rejected here - confirm against the bank's
+        //Hash v3 document before switching the HashAlgorithm setting to ver3.
+        if (string.IsNullOrEmpty(hashParams) || postedHashes.Count == 0)
+        {
+            await _logger.ErrorAsync("Intesa payment callback: HASHPARAMS or HASH is missing; the request was not processed");
+            return false;
+        }
+
+        //NOTE: RemoveEmptyEntries also drops INTERIOR empty tokens (e.g. "a::b"), where Java's
+        //String.split - which NestPay's reference code uses - would keep them as empty field names.
+        //Divergence is only possible if the gateway ever emits an empty name inside HASHPARAMS.
+        var paramNames = hashParams.Split(':', StringSplitOptions.RemoveEmptyEntries);
+
+        //the doc mandates that at least clientid, oid and Response participate in the hash;
+        //a response hashed without them could be forged by replaying unrelated fields
+        var mandatoryNames = new[] { IntesaDefaults.Fields.ClientId, IntesaDefaults.Fields.Oid, IntesaDefaults.Fields.Response };
+        if (mandatoryNames.Any(name => !paramNames.Contains(name, StringComparer.OrdinalIgnoreCase)))
+        {
+            await _logger.ErrorAsync("Intesa payment callback: HASHPARAMS does not contain the mandatory fields (clientid, oid, Response); the request was not processed");
+            return false;
+        }
+
+        //build the plaintext from the individually POSTed fields, never by trusting HASHPARAMSVAL
+        var builtValue = string.Join("|", paramNames.Select(name => Escape(GetFormValue(form, name))));
+
+        var expectedHash = SHA512.HashData(Encoding.UTF8.GetBytes(builtValue + "|" + Escape(storeKey)));
+
+        var valid = false;
+        foreach (var candidate in postedHashes)
+        {
+            byte[] candidateBytes;
+            try
+            {
+                candidateBytes = Convert.FromBase64String(candidate.Trim());
+            }
+            catch (FormatException)
+            {
+                continue;
+            }
+
+            if (CryptographicOperations.FixedTimeEquals(expectedHash, candidateBytes))
+            {
+                valid = true;
+                break;
+            }
+        }
+
+        if (!valid)
+        {
+            await _logger.ErrorAsync("Intesa payment callback: response hash validation failed; the request was not processed");
+            return false;
+        }
+
+        //cross-check only after the hash proved authenticity, so this warning cannot be spammed
+        var postedHashParamsVal = GetFormValue(form, IntesaDefaults.Fields.HashParamsVal);
+        if (!string.Equals(builtValue, postedHashParamsVal, StringComparison.Ordinal))
+            await _logger.WarningAsync("Intesa payment callback: locally built HASHPARAMS values do not equal the posted HASHPARAMSVAL (the hash itself validated against the locally built plaintext)");
+
+        return true;
+    }
+
+    /// <summary>
+    /// Resolves the amount string and the ISO 4217 numeric currency code to send to the gateway.
+    /// The CurrencyCode setting accepts BOTH ISO 4217 forms: a 3-digit value is treated as the
+    /// numeric code (e.g. "941" - what actually goes on the wire and what the bank's docs show)
+    /// and reverse-mapped to its alpha code through the single currency table; anything else is
+    /// treated as an alpha code (e.g. "RSD"), case-insensitively.
+    /// order.OrderTotal is stored in the PRIMARY STORE currency, so:
+    /// - blank setting, or a code resolving to the primary store currency => total unconverted,
+    ///   and the published-currency lookup is never touched (no conversion is needed);
+    /// - a code resolving to a different currency => convert the total into it (the merchant
+    ///   account at the bank is denominated in that currency); the target must then be a published
+    ///   store currency, otherwise fail closed rather than post a mislabelled amount.
+    /// The customer's presentment currency (order.CustomerCurrencyCode) is deliberately never used:
+    /// pairing its ISO code with the primary-currency numeral would charge the wrong amount.
+    /// </summary>
+    /// <param name="order">The order</param>
+    /// <param name="settings">The plugin settings</param>
+    /// <returns>
+    /// A task that represents the asynchronous operation
+    /// The task result contains the wire amount string and numeric currency code, or null on failure
+    /// </returns>
+    protected virtual async Task<(string amount, string currencyNumericCode)?> ResolveAmountAndCurrencyAsync(Order order, IntesaPaymentSettings settings)
+    {
+        var primaryCurrency = await _currencyService.GetCurrencyByIdAsync(_currencySettings.PrimaryStoreCurrencyId);
+        if (primaryCurrency == null)
+        {
+            await _logger.ErrorAsync($"Intesa payment: the primary store currency could not be loaded; cannot redirect order {order.CustomOrderNumber}");
+            return null;
+        }
+
+        var amountValue = order.OrderTotal;
+        var alphaCode = primaryCurrency.CurrencyCode;
+
+        var targetCode = settings.CurrencyCode?.Trim();
+        if (!string.IsNullOrEmpty(targetCode))
+        {
+            //3 digits => ISO numeric code; reverse-map it to the alpha code first
+            if (targetCode.Length == 3 && targetCode.All(char.IsAsciiDigit))
+            {
+                if (!_numericCurrencyCodes.TryGetValue(targetCode, out var mappedAlphaCode))
+                {
+                    await _logger.ErrorAsync($"Intesa payment: the configured currency code '{targetCode}' is not recognised; expected an ISO 4217 alpha code (e.g. RSD) or numeric code (e.g. 941). Cannot redirect order {order.CustomOrderNumber}");
+                    return null;
+                }
+
+                targetCode = mappedAlphaCode;
+            }
+
+            //conversion (and the published-currency lookup) only when the resolved code actually
+            //differs from the primary store currency
+            if (!string.Equals(targetCode, primaryCurrency.CurrencyCode, StringComparison.OrdinalIgnoreCase))
+            {
+                var targetCurrency = await _currencyService.GetCurrencyByCodeAsync(targetCode);
+                if (targetCurrency == null || !targetCurrency.Published)
+                {
+                    await _logger.ErrorAsync($"Intesa payment: the configured currency '{targetCode}' differs from the primary store currency '{primaryCurrency.CurrencyCode}' but is not a published store currency, so the order total cannot be converted; cannot redirect order {order.CustomOrderNumber}");
+                    return null;
+                }
+
+                amountValue = await _currencyService.ConvertFromPrimaryStoreCurrencyAsync(order.OrderTotal, targetCurrency);
+                alphaCode = targetCurrency.CurrencyCode;
+            }
+        }
+
+        if (!_currencyCodes.TryGetValue(alphaCode, out var numericCode))
+        {
+            await _logger.ErrorAsync($"Intesa payment: currency code '{alphaCode}' is not recognised; expected an ISO 4217 alpha code (e.g. RSD) or numeric code (e.g. 941). Cannot redirect order {order.CustomOrderNumber}");
+            await AddOrderNoteAsync(order, $"Intesa payment: redirect aborted, unrecognised currency code '{alphaCode}'");
+            return null;
+        }
+
+        return (FormatAmount(amountValue), numericCode);
+    }
+
+    /// <summary>
+    /// Adds a (non customer-visible) order note
+    /// </summary>
+    /// <param name="order">The order</param>
+    /// <param name="note">The note text</param>
+    /// <returns>A task that represents the asynchronous operation</returns>
+    protected virtual async Task AddOrderNoteAsync(Order order, string note)
+    {
+        await _orderService.InsertOrderNoteAsync(new OrderNote
+        {
+            OrderId = order.Id,
+            Note = note,
+            DisplayToCustomer = false,
+            CreatedOnUtc = DateTime.UtcNow
+        });
+    }
+
+    /// <summary>
+    /// Builds a sanitised single-line dump of the callback fields for order notes/logs.
+    /// Hash secret material (hash/HASH, HASHPARAMSVAL) and 3-D Secure authentication material
+    /// (cavv, md, eci, xid) are never included.
+    /// </summary>
+    /// <param name="form">The raw POSTed form</param>
+    /// <returns>The sanitised dump</returns>
+    protected static string BuildSanitisedFormDump(IFormCollection form)
+    {
+        //"hash" matches both the echoed request "hash" and the response "HASH" (case-insensitive),
+        //so the merged entry is excluded regardless of which casing it was stored under
+        var skippedKeys = new[]
+        {
+            IntesaDefaults.Fields.Hash,
+            IntesaDefaults.Fields.HashParamsVal,
+            "cavv", "md", "eci", "xid"
+        };
+
+        var pairs = form.Keys
+            .Where(key => !skippedKeys.Contains(key, StringComparer.OrdinalIgnoreCase))
+            .Select(key => $"{key}={form[key]}");
+
+        return string.Join("; ", pairs);
+    }
+
+    #endregion
+
+    #region Methods
+
+    /// <summary>
+    /// Builds the full set of hidden form fields (including the request hash) for the redirect to the
+    /// bank-hosted payment page. Also appends the attempt (nonce + exact amount/currency strings sent)
+    /// to the order's generic attributes and adds an order note.
+    /// </summary>
+    /// <param name="order">The order being paid</param>
+    /// <returns>
+    /// A task that represents the asynchronous operation
+    /// The task result contains the gateway URL and the form field dictionary
+    /// </returns>
+    public virtual async Task<(string gatewayUrl, IDictionary<string, string> parameters)> CreateRedirectParametersAsync(Order order)
+    {
+        ArgumentNullException.ThrowIfNull(order);
+
+        var settings = await _settingService.LoadSettingAsync<IntesaPaymentSettings>(order.StoreId);
+
+        if (string.IsNullOrWhiteSpace(settings.ClientId) || string.IsNullOrWhiteSpace(settings.StoreKey) || string.IsNullOrWhiteSpace(settings.GatewayUrl))
+        {
+            await _logger.ErrorAsync($"Intesa payment: the plugin is not configured (ClientId/StoreKey/GatewayUrl missing); cannot redirect order {order.CustomOrderNumber}");
+            return (null, null);
+        }
+
+        var amountAndCurrency = await ResolveAmountAndCurrencyAsync(order, settings);
+        if (amountAndCurrency == null)
+            return (null, null);
+        var (amount, currency) = amountAndCurrency.Value;
+
+        var oid = order.CustomOrderNumber;
+        if (string.IsNullOrWhiteSpace(oid) || oid.Length > 64)
+        {
+            await _logger.ErrorAsync($"Intesa payment: order number '{oid}' is empty or exceeds the 64-character gateway limit; cannot redirect order {order.Id}");
+            return (null, null);
+        }
+
+        var rnd = GenerateRnd();
+        var storeLocation = _webHelper.GetStoreLocation();
+
+        //normalise the hash algorithm once: the posted "hashAlgorithm" literal and the branch that
+        //actually computes the hash must always agree (a raw setting value like " Ver3 " would
+        //otherwise be posted verbatim while the ver2 branch signed the request)
+        var useVer3 = string.Equals(settings.HashAlgorithm?.Trim(), IntesaDefaults.HashAlgorithms.Ver3, StringComparison.OrdinalIgnoreCase);
+        var hashAlgorithm = useVer3 ? IntesaDefaults.HashAlgorithms.Ver3 : IntesaDefaults.HashAlgorithms.Ver2;
+
+        var parameters = new Dictionary<string, string>
+        {
+            [IntesaDefaults.Fields.ClientId] = settings.ClientId,
+            [IntesaDefaults.Fields.StoreType] = settings.StoreType,
+            [IntesaDefaults.Fields.TranType] = settings.TransactionType,
+            [IntesaDefaults.Fields.Amount] = amount,
+            [IntesaDefaults.Fields.Currency] = currency,
+            [IntesaDefaults.Fields.Oid] = oid,
+            [IntesaDefaults.Fields.OkUrl] = $"{storeLocation}{IntesaDefaults.SuccessPath}",
+            [IntesaDefaults.Fields.FailUrl] = $"{storeLocation}{IntesaDefaults.FailPath}",
+            [IntesaDefaults.Fields.Language] = settings.Language,
+            [IntesaDefaults.Fields.Rnd] = rnd,
+            [IntesaDefaults.Fields.HashAlgorithm] = hashAlgorithm,
+            [IntesaDefaults.Fields.Encoding] = "utf-8"
+        };
+
+        //"back to order" button target on the hosted page; blank setting => the store location
+        parameters[IntesaDefaults.Fields.ShopUrl] = string.IsNullOrWhiteSpace(settings.ShopUrl)
+            ? storeLocation
+            : settings.ShopUrl.Trim();
+
+        if (settings.RefreshTime > 0)
+            parameters[IntesaDefaults.Fields.RefreshTime] = settings.RefreshTime.ToString(CultureInfo.InvariantCulture);
+
+        if (!string.IsNullOrWhiteSpace(settings.Instalment))
+            parameters[IntesaDefaults.Fields.Instalment] = settings.Instalment.Trim();
+
+        if (settings.PassBillingInfo)
+        {
+            await AddBillingInfoAsync(parameters, order);
+            await AddShippingInfoAsync(parameters, order);
+        }
+
+        //the hash goes over the final parameter set (relevant for ver3, which covers every posted field)
+        parameters[IntesaDefaults.Fields.Hash] = useVer3
+            ? ComputeRequestHashVer3(parameters, settings.StoreKey)
+            : ComputeRequestHashVer2(parameters, settings.StoreKey);
+
+        //persist the attempt so the callback can be reconciled; one keyed attribute per attempt,
+        //because a customer can start several attempts (retry, second tab) and a genuine late
+        //callback for an earlier attempt must still reconcile against ITS nonce and amount
+        await StoreAttemptAsync(order, rnd, amount, currency);
+
+        await AddOrderNoteAsync(order, $"Intesa payment: customer redirected to the bank-hosted payment page. oid={oid}; rnd={rnd}; amount={amount}; currency={currency}");
+
+        return (settings.GatewayUrl, parameters);
+    }
+
+    /// <summary>
+    /// Stores a redirect attempt under its OWN generic-attribute key
+    /// ("Payments.Intesa.Attempt.{rnd}" = "{amount}:{currency}"). A single keyed write per attempt:
+    /// there is no shared list and therefore no read-modify-write, so two overlapping redirects for
+    /// the same order can never drop each other's nonce (GenericAttributeService has no optimistic
+    /// concurrency, which made an append-to-list design lose updates).
+    /// </summary>
+    /// <param name="order">The order</param>
+    /// <param name="rnd">The nonce sent</param>
+    /// <param name="amount">The exact amount string sent</param>
+    /// <param name="currency">The exact numeric currency string sent</param>
+    /// <returns>A task that represents the asynchronous operation</returns>
+    protected virtual async Task StoreAttemptAsync(Order order, string rnd, string amount, string currency)
+    {
+        await _genericAttributeService.SaveAttributeAsync(order,
+            $"{IntesaDefaults.AttemptAttributeNamePrefix}{rnd}", $"{amount}:{currency}");
+    }
+
+    /// <summary>
+    /// Adds the customer billing fields to the gateway request
+    /// </summary>
+    /// <param name="parameters">The request form fields</param>
+    /// <param name="order">The order</param>
+    /// <returns>A task that represents the asynchronous operation</returns>
+    protected virtual async Task AddBillingInfoAsync(IDictionary<string, string> parameters, Order order)
+    {
+        var billingAddress = await _addressService.GetAddressByIdAsync(order.BillingAddressId);
+        if (billingAddress == null)
+            return;
+
+        void addIfNotEmpty(string key, string value)
+        {
+            if (!string.IsNullOrWhiteSpace(value))
+                parameters[key] = value.Trim();
+        }
+
+        addIfNotEmpty(IntesaDefaults.Fields.BillToName, $"{billingAddress.FirstName} {billingAddress.LastName}".Trim());
+        addIfNotEmpty(IntesaDefaults.Fields.BillToCompany, billingAddress.Company);
+        addIfNotEmpty(IntesaDefaults.Fields.BillToStreet1, billingAddress.Address1);
+        addIfNotEmpty(IntesaDefaults.Fields.BillToCity, billingAddress.City);
+        addIfNotEmpty(IntesaDefaults.Fields.BillToPostalCode, billingAddress.ZipPostalCode);
+        addIfNotEmpty(IntesaDefaults.Fields.Email, billingAddress.Email);
+        addIfNotEmpty(IntesaDefaults.Fields.Tel, billingAddress.PhoneNumber);
+
+        var country = await _countryService.GetCountryByAddressAsync(billingAddress);
+        if (country != null)
+            parameters[IntesaDefaults.Fields.BillToCountry] = country.NumericIsoCode.ToString("D3", CultureInfo.InvariantCulture);
+
+        if (billingAddress.StateProvinceId.HasValue &&
+            await _stateProvinceService.GetStateProvinceByIdAsync(billingAddress.StateProvinceId.Value) is { } stateProvince)
+            addIfNotEmpty(IntesaDefaults.Fields.BillToStateProv, stateProvince.Name);
+    }
+
+    /// <summary>
+    /// Adds the customer shipping fields to the gateway request; skipped cleanly for orders without
+    /// a shipping address (virtual/downloadable orders)
+    /// </summary>
+    /// <param name="parameters">The request form fields</param>
+    /// <param name="order">The order</param>
+    /// <returns>A task that represents the asynchronous operation</returns>
+    protected virtual async Task AddShippingInfoAsync(IDictionary<string, string> parameters, Order order)
+    {
+        if (!order.ShippingAddressId.HasValue)
+            return;
+
+        var shippingAddress = await _addressService.GetAddressByIdAsync(order.ShippingAddressId.Value);
+        if (shippingAddress == null)
+            return;
+
+        void addIfNotEmpty(string key, string value)
+        {
+            if (!string.IsNullOrWhiteSpace(value))
+                parameters[key] = value.Trim();
+        }
+
+        addIfNotEmpty(IntesaDefaults.Fields.ShipToName, $"{shippingAddress.FirstName} {shippingAddress.LastName}".Trim());
+        addIfNotEmpty(IntesaDefaults.Fields.ShipToStreet1, shippingAddress.Address1);
+        addIfNotEmpty(IntesaDefaults.Fields.ShipToStreet2, shippingAddress.Address2);
+        addIfNotEmpty(IntesaDefaults.Fields.ShipToCity, shippingAddress.City);
+        addIfNotEmpty(IntesaDefaults.Fields.ShipToPostalCode, shippingAddress.ZipPostalCode);
+
+        if (shippingAddress.StateProvinceId.HasValue &&
+            await _stateProvinceService.GetStateProvinceByIdAsync(shippingAddress.StateProvinceId.Value) is { } stateProvince)
+            addIfNotEmpty(IntesaDefaults.Fields.ShipToStateProv, stateProvince.Name);
+    }
+
+    /// <summary>
+    /// Processes an okUrl/failUrl callback POSTed by the bank through the customer's browser.
+    /// Processing order (deliberate, reconciling authentication-first with store matching):
+    /// 1. configuration guard + response-hash validation FIRST, before ANY database write keyed on
+    ///    the request (no order lookup, no order notes, no logs reflecting form content): until the
+    ///    hash proves the POST was produced with the bank's storeKey, every field is
+    ///    attacker-suppliable and must leave no trace beyond a terse fixed-string log entry;
+    /// 2. the storeKey used is that of the store the callback arrived at (okUrl/failUrl always
+    ///    point at the store's own domain); the matched order must then belong to that same store -
+    ///    a hash that validated under store A's key can never pay an order of store B;
+    /// 3. only after the order passes the sanity checks are notes written, idempotency applied,
+    ///    the echo reconciled and the outcome decided.
+    /// </summary>
+    /// <param name="form">The raw POSTed form</param>
+    /// <returns>
+    /// A task that represents the asynchronous operation
+    /// The task result contains the parsed callback outcome
+    /// </returns>
+    public virtual async Task<IntesaCallbackResult> ProcessCallbackAsync(IFormCollection form)
+    {
+        ArgumentNullException.ThrowIfNull(form);
+
+        var result = new IntesaCallbackResult();
+
+        var store = await _storeContext.GetCurrentStoreAsync();
+        var settings = await _settingService.LoadSettingAsync<IntesaPaymentSettings>(store.Id);
+
+        //an unconfigured store must never validate: Escape(null) would otherwise hash against an
+        //empty secret and any caller could forge a valid HASH
+        if (string.IsNullOrWhiteSpace(settings.StoreKey) || string.IsNullOrWhiteSpace(settings.ClientId))
+        {
+            await _logger.ErrorAsync("Intesa payment callback received but the plugin is not configured (StoreKey/ClientId missing); the request was not processed");
+            return result;
+        }
+
+        result.HashValid = await ValidateResponseHashAsync(form, settings.StoreKey);
+        if (!result.HashValid)
+            return result; //terse logging already done inside; no order lookup, no notes
+
+        //the merchant id echoed back must be ours
+        if (!string.Equals(GetFormValue(form, IntesaDefaults.Fields.ClientId), settings.ClientId, StringComparison.Ordinal))
+        {
+            await _logger.ErrorAsync("Intesa payment callback: the echoed clientid does not match the configured ClientId; the request was not processed");
+            return result;
+        }
+
+        //the hash validated: the fields are authentic, parse them
+        ParseCallbackFields(form, result);
+
+        var order = string.IsNullOrEmpty(result.Oid) ? null : await _orderService.GetOrderByCustomOrderNumberAsync(result.Oid);
+        if (order == null)
+        {
+            await _logger.ErrorAsync($"Intesa payment callback: no order found for oid '{result.Oid}'. Fields: {BuildSanitisedFormDump(form)}");
+            return result;
+        }
+
+        //order sanity checks: deleted orders, orders of other payment methods and orders of another
+        //store (whose storeKey did NOT validate this hash) are all rejected
+        if (order.Deleted ||
+            !string.Equals(order.PaymentMethodSystemName, IntesaDefaults.SystemName, StringComparison.OrdinalIgnoreCase) ||
+            order.StoreId != store.Id)
+        {
+            await _logger.ErrorAsync($"Intesa payment callback: order '{result.Oid}' failed the sanity checks (deleted={order.Deleted}; paymentMethod={order.PaymentMethodSystemName}; orderStoreId={order.StoreId}; callbackStoreId={store.Id}); the request was not processed");
+            return result;
+        }
+
+        result.Order = order;
+
+        await AddOrderNoteAsync(order, $"Intesa payment: callback received, response hash validated successfully. {BuildSanitisedFormDump(form)}");
+
+        //idempotency: the customer can replay the browser POST; never process a paid order twice.
+        //NOTE: this check and MarkOrderAsPaidAsync below are not transactional - two concurrent
+        //replays could both pass this line; CanMarkOrderAsPaid inside MarkOrderAsPaidAsync narrows
+        //(but does not fully close) that race window
+        if (order.PaymentStatus == PaymentStatus.Paid)
+        {
+            result.AlreadyPaid = true;
+            return result;
+        }
+
+        //reconcile the echoed amount/currency/rnd against the attempts stored at redirect time
+        if (!await ReconcileEchoedValuesAsync(order, result))
+            return result;
+
+        //the payment succeeded only if every gateway condition holds
+        var approved = string.Equals(result.Response, "Approved", StringComparison.OrdinalIgnoreCase);
+        var authorized = string.Equals(result.ProcReturnCode, "00", StringComparison.Ordinal);
+        var mdStatusOk = _successfulMdStatuses.Contains(result.MdStatus ?? string.Empty);
+
+        if (approved && authorized && mdStatusOk)
+        {
+            result.Success = true;
+            await MarkOrderAsPaidAsync(order, result);
+        }
+        else
+        {
+            await _logger.ErrorAsync($"Intesa payment callback: payment failed/declined for order {result.Oid}. Response={result.Response}; ProcReturnCode={result.ProcReturnCode}; mdStatus={result.MdStatus}; ErrMsg={result.ErrMsg}; mdErrorMsg={result.MdErrorMsg}; AuthCode={result.AuthCode}; TransId={result.TransId}");
+            await AddOrderNoteAsync(order, $"Intesa payment: payment failed. Response={result.Response}; ProcReturnCode={result.ProcReturnCode}; mdStatus={result.MdStatus}; ErrMsg={result.ErrMsg}; mdErrorMsg={result.MdErrorMsg}; AuthCode={result.AuthCode}; TransId={result.TransId}");
+            //the order intentionally stays Pending so the customer can retry the payment
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// Parses the authenticated callback fields into the result. The decision fields (Response,
+    /// ProcReturnCode, mdStatus) and the reconciliation fields (amount, currency, rnd) are trimmed
+    /// consistently so that incidental whitespace (e.g. " 00") cannot flip an approved payment
+    /// into a decline.
+    /// </summary>
+    /// <param name="form">The raw POSTed form</param>
+    /// <param name="result">The result to fill</param>
+    protected static void ParseCallbackFields(IFormCollection form, IntesaCallbackResult result)
+    {
+        result.Response = GetFormValue(form, IntesaDefaults.Fields.Response).Trim();
+        result.ProcReturnCode = GetFormValue(form, IntesaDefaults.Fields.ProcReturnCode).Trim();
+        result.MdStatus = GetFormValue(form, IntesaDefaults.Fields.MdStatus).Trim();
+        result.AuthCode = GetFormValue(form, IntesaDefaults.Fields.AuthCode);
+        result.TransId = GetFormValue(form, IntesaDefaults.Fields.TransId);
+        result.HostRefNum = GetFormValue(form, IntesaDefaults.Fields.HostRefNum);
+        result.ErrMsg = GetFormValue(form, IntesaDefaults.Fields.ErrMsg);
+        result.MdErrorMsg = GetFormValue(form, IntesaDefaults.Fields.MdErrorMsg);
+        result.MaskedPan = GetFormValue(form, IntesaDefaults.Fields.MaskedPan);
+        result.CardBrand = GetFormValue(form, IntesaDefaults.Fields.CardBrand);
+        result.Amount = GetFormValue(form, IntesaDefaults.Fields.Amount).Trim();
+        result.Currency = GetFormValue(form, IntesaDefaults.Fields.Currency).Trim();
+        result.Rnd = GetFormValue(form, IntesaDefaults.Fields.Rnd).Trim();
+
+        var oid = GetFormValue(form, IntesaDefaults.Fields.Oid);
+        if (string.IsNullOrEmpty(oid))
+            oid = GetFormValue(form, IntesaDefaults.Fields.ReturnOid);
+        result.Oid = oid;
+    }
+
+    /// <summary>
+    /// Compares the echoed rnd/amount/currency against the redirect attempt stored on the order.
+    /// The echoed rnd must be one of the issued nonces (a single direct keyed read of
+    /// "Payments.Intesa.Attempt.{rnd}"), and the echoed amount/currency must equal exactly what
+    /// THAT attempt sent; the echoed amount is normalised through the same FormatAmount code path
+    /// used to build the request, so formatting/rounding differences cannot cause drift.
+    /// Missing/unparseable attempt data fails closed: a callback that cannot be reconciled is
+    /// never processed.
+    /// </summary>
+    /// <param name="order">The order</param>
+    /// <param name="result">The parsed callback</param>
+    /// <returns>
+    /// A task that represents the asynchronous operation
+    /// The task result contains true when everything matches
+    /// </returns>
+    protected virtual async Task<bool> ReconcileEchoedValuesAsync(Order order, IntesaCallbackResult result)
+    {
+        async Task<bool> failAsync(string reason)
+        {
+            await _logger.ErrorAsync($"Intesa payment callback: reconciliation failed for order {order.CustomOrderNumber} - treating as tampering, payment NOT processed. {reason}");
+            await AddOrderNoteAsync(order, $"Intesa payment: callback rejected, reconciliation failed: {reason}");
+            return false;
+        }
+
+        var attemptRaw = string.IsNullOrEmpty(result.Rnd)
+            ? null
+            : await _genericAttributeService.GetAttributeAsync<string>(order, $"{IntesaDefaults.AttemptAttributeNamePrefix}{result.Rnd}");
+        if (string.IsNullOrEmpty(attemptRaw))
+            return await failAsync($"echoed rnd '{result.Rnd}' is not among the issued nonces (fail closed)");
+
+        var attempt = attemptRaw.Split(':');
+        if (attempt.Length != 2)
+            return await failAsync("the stored redirect attempt is unparseable (fail closed)");
+
+        var sentAmount = attempt[0];
+        var sentCurrency = attempt[1];
+
+        if (!decimal.TryParse(result.Amount, NumberStyles.Number, CultureInfo.InvariantCulture, out var echoedAmount))
+            return await failAsync($"unparsable echoed amount '{result.Amount}'");
+
+        //normalise the echo through the shared wire-format path (tolerates e.g. "10.0" vs "10.00")
+        if (!string.Equals(FormatAmount(echoedAmount), sentAmount, StringComparison.Ordinal))
+            return await failAsync($"echoed amount '{result.Amount}' does not equal the sent amount '{sentAmount}'");
+
+        if (!string.Equals(result.Currency, sentCurrency, StringComparison.Ordinal))
+            return await failAsync($"echoed currency '{result.Currency}' does not equal the sent currency '{sentCurrency}'");
+
+        return true;
+    }
+
+    /// <summary>
+    /// Records the transaction details on the order and marks it as paid through the standard
+    /// order-processing workflow (which fires the whole paid pipeline including notifications)
+    /// </summary>
+    /// <param name="order">The order</param>
+    /// <param name="result">The parsed callback</param>
+    /// <returns>A task that represents the asynchronous operation</returns>
+    protected virtual async Task MarkOrderAsPaidAsync(Order order, IntesaCallbackResult result)
+    {
+        order.AuthorizationTransactionId = result.TransId;
+        order.AuthorizationTransactionResult = $"Response={result.Response}; ProcReturnCode={result.ProcReturnCode}; mdStatus={result.MdStatus}; AuthCode={result.AuthCode}; HostRefNum={result.HostRefNum}";
+        if (!string.IsNullOrEmpty(result.MaskedPan))
+            order.MaskedCreditCardNumber = result.MaskedPan;
+        if (!string.IsNullOrEmpty(result.CardBrand))
+            order.CardType = result.CardBrand;
+        await _orderService.UpdateOrderAsync(order);
+
+        if (_orderProcessingService.CanMarkOrderAsPaid(order))
+        {
+            await _orderProcessingService.MarkOrderAsPaidAsync(order);
+            await AddOrderNoteAsync(order, $"Intesa payment: payment approved and order marked as paid. TransId={result.TransId}; AuthCode={result.AuthCode}; HostRefNum={result.HostRefNum}; mdStatus={result.MdStatus}; MaskedPan={result.MaskedPan}; CardBrand={result.CardBrand}");
+            await _logger.InformationAsync($"Intesa payment: order {order.CustomOrderNumber} marked as paid. TransId={result.TransId}; AuthCode={result.AuthCode}");
+        }
+        else
+        {
+            await _logger.WarningAsync($"Intesa payment: callback approved order {order.CustomOrderNumber} but it cannot be marked as paid (current payment status: {order.PaymentStatus})");
+            await AddOrderNoteAsync(order, "Intesa payment: payment approved by the gateway, but the order could not be marked as paid in its current state");
+        }
+    }
+
+    #endregion
+}

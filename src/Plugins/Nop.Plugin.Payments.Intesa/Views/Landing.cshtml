@@ -1,0 +1,20 @@
+@model string
+@{
+    Layout = null;
+}
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8" />
+    <title>@T("Plugins.Payments.Intesa.Landing.Title")</title>
+</head>
+<body>
+    <p>@T("Plugins.Payments.Intesa.Landing.Text")</p>
+    <noscript>
+        <a href="@Model">@T("Plugins.Payments.Intesa.Landing.Continue")</a>
+    </noscript>
+    @* client-initiated navigation is same-site, so the customer cookie is sent (unlike the
+       redirect chain off the bank's cross-site POST); replace() keeps this page out of history *@
+    <script>window.location.replace('@Model');</script>
+</body>
+</html>
