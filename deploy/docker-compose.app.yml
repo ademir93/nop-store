@@ -20,6 +20,17 @@ services:
       - "${NOP_PORT}:80"
     environment:
       ASPNETCORE_ENVIRONMENT: "${ASPNETCORE_ENVIRONMENT}"
+      # HostingConfig — normally read from App_Data/appsettings.json, but that file
+      # lives in the app_data volume and is not in git. Declaring it here as env vars
+      # keeps it reproducible: Program.cs calls AddEnvironmentVariables() *after* the
+      # json files, so these win and are re-applied on every deploy.
+      # Required because TLS is terminated by the reverse proxy in front of us; without
+      # this the app only ever sees http:// and Store.SslEnabled would redirect-loop.
+      HostingConfig__UseProxy: "true"
+      HostingConfig__ForwardedProtoHeaderName: ""
+      HostingConfig__ForwardedForHeaderName: ""
+      HostingConfig__KnownProxies: ""
+      HostingConfig__KnownNetworks: ""
     volumes:
       - app_data:/app/App_Data
       - app_images:/app/wwwroot/images
