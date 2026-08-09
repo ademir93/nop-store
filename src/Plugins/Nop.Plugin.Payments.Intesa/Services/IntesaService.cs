@@ -510,7 +510,10 @@ public class IntesaService : IIntesaService
     }
 
     /// <summary>
-    /// Resolves the amount string and the ISO 4217 numeric currency code to send to the gateway.
+    /// PURE computation of the amount string and the ISO 4217 numeric currency code for an order
+    /// (no logging, no order notes - callers decide how to surface a failure; see
+    /// <see cref="ResolveAmountAndCurrencyAsync"/> for the redirect path and
+    /// <see cref="ReconcileEchoedValuesAsync"/> for the callback fallback).
     /// The CurrencyCode setting accepts BOTH ISO 4217 forms: a 3-digit value is treated as the
     /// numeric code (e.g. "941" - what actually goes on the wire and what the bank's docs show)
     /// and reverse-mapped to its alpha code through the single currency table; anything else is
@@ -528,16 +531,14 @@ public class IntesaService : IIntesaService
     /// <param name="settings">The plugin settings</param>
     /// <returns>
     /// A task that represents the asynchronous operation
-    /// The task result contains the wire amount string and numeric currency code, or null on failure
+    /// The task result contains the wire amount string and numeric currency code (failureReason
+    /// null), or a null value and a human-readable failure reason
     /// </returns>
-    protected virtual async Task<(string amount, string currencyNumericCode)?> ResolveAmountAndCurrencyAsync(Order order, IntesaPaymentSettings settings)
+    protected virtual async Task<((string amount, string currencyNumericCode)? value, string failureReason)> ComputeAmountAndCurrencyAsync(Order order, IntesaPaymentSettings settings)
     {
         var primaryCurrency = await _currencyService.GetCurrencyByIdAsync(_currencySettings.PrimaryStoreCurrencyId);
         if (primaryCurrency == null)
-        {
-            await _logger.ErrorAsync($"Intesa payment: the primary store currency could not be loaded; cannot redirect order {order.CustomOrderNumber}");
-            return null;
-        }
+            return (null, "the primary store currency could not be loaded");
 
         var amountValue = order.OrderTotal;
         var alphaCode = primaryCurrency.CurrencyCode;
@@ -549,10 +550,7 @@ public class IntesaService : IIntesaService
             if (targetCode.Length == 3 && targetCode.All(char.IsAsciiDigit))
             {
                 if (!_numericCurrencyCodes.TryGetValue(targetCode, out var mappedAlphaCode))
-                {
-                    await _logger.ErrorAsync($"Intesa payment: the configured currency code '{targetCode}' is not recognised; expected an ISO 4217 alpha code (e.g. RSD) or numeric code (e.g. 941). Cannot redirect order {order.CustomOrderNumber}");
-                    return null;
-                }
+                    return (null, $"the configured currency code '{targetCode}' is not recognised; expected an ISO 4217 alpha code (e.g. RSD) or numeric code (e.g. 941)");
 
                 targetCode = mappedAlphaCode;
             }
@@ -563,10 +561,7 @@ public class IntesaService : IIntesaService
             {
                 var targetCurrency = await _currencyService.GetCurrencyByCodeAsync(targetCode);
                 if (targetCurrency == null || !targetCurrency.Published)
-                {
-                    await _logger.ErrorAsync($"Intesa payment: the configured currency '{targetCode}' differs from the primary store currency '{primaryCurrency.CurrencyCode}' but is not a published store currency, so the order total cannot be converted; cannot redirect order {order.CustomOrderNumber}");
-                    return null;
-                }
+                    return (null, $"the configured currency '{targetCode}' differs from the primary store currency '{primaryCurrency.CurrencyCode}' but is not a published store currency, so the order total cannot be converted");
 
                 amountValue = await _currencyService.ConvertFromPrimaryStoreCurrencyAsync(order.OrderTotal, targetCurrency);
                 alphaCode = targetCurrency.CurrencyCode;
@@ -574,13 +569,32 @@ public class IntesaService : IIntesaService
         }
 
         if (!_currencyCodes.TryGetValue(alphaCode, out var numericCode))
+            return (null, $"currency code '{alphaCode}' is not recognised; expected an ISO 4217 alpha code (e.g. RSD) or numeric code (e.g. 941)");
+
+        return ((FormatAmount(amountValue), numericCode), null);
+    }
+
+    /// <summary>
+    /// Resolves the amount string and the ISO 4217 numeric currency code to send to the gateway
+    /// (the redirect path): delegates the computation to <see cref="ComputeAmountAndCurrencyAsync"/>
+    /// and, on failure, writes the redirect-flavoured error log and order note
+    /// </summary>
+    /// <param name="order">The order</param>
+    /// <param name="settings">The plugin settings</param>
+    /// <returns>
+    /// A task that represents the asynchronous operation
+    /// The task result contains the wire amount string and numeric currency code, or null on failure
+    /// </returns>
+    protected virtual async Task<(string amount, string currencyNumericCode)?> ResolveAmountAndCurrencyAsync(Order order, IntesaPaymentSettings settings)
+    {
+        var (value, failureReason) = await ComputeAmountAndCurrencyAsync(order, settings);
+        if (value == null)
         {
-            await _logger.ErrorAsync($"Intesa payment: currency code '{alphaCode}' is not recognised; expected an ISO 4217 alpha code (e.g. RSD) or numeric code (e.g. 941). Cannot redirect order {order.CustomOrderNumber}");
-            await AddOrderNoteAsync(order, $"Intesa payment: redirect aborted, unrecognised currency code '{alphaCode}'");
-            return null;
+            await _logger.ErrorAsync($"Intesa payment: {failureReason}; cannot redirect order {order.CustomOrderNumber}");
+            await AddOrderNoteAsync(order, $"Intesa payment: redirect aborted, {failureReason}");
         }
 
-        return (FormatAmount(amountValue), numericCode);
+        return value;
     }
 
     /// <summary>
@@ -602,7 +616,12 @@ public class IntesaService : IIntesaService
 
     /// <summary>
     /// Records the parsed callback as a transaction row, so every attempt on an order is retained
-    /// and the receipt page can be rendered from structured data rather than parsed order notes
+    /// and the receipt page can be rendered from structured data rather than parsed order notes.
+    /// Failures are swallowed BY DESIGN (logged, never rethrown): the transaction log is an audit
+    /// record, never a precondition of the payment, and at the success call site the order is
+    /// already marked as paid by the time this runs - an insert failure (e.g. missing table,
+    /// column truncation) must not abort a callback that has already been authenticated and
+    /// dump the customer on the homepage.
     /// </summary>
     /// <param name="result">The parsed callback outcome</param>
     /// <returns>A task that represents the asynchronous operation</returns>
@@ -611,26 +630,36 @@ public class IntesaService : IIntesaService
         if (result.Order == null)
             return;
 
-        await _transactionRepository.InsertAsync(new IntesaTransaction
+        try
         {
-            OrderId = result.Order.Id,
-            Oid = result.Oid,
-            AuthCode = result.AuthCode,
-            Response = result.Response,
-            ProcReturnCode = result.ProcReturnCode,
-            TrxDate = result.TrxDate,
-            MdStatus = result.MdStatus,
-            TransId = result.TransId,
-            HostRefNum = result.HostRefNum,
-            ErrMsg = result.ErrMsg,
-            MdErrorMsg = result.MdErrorMsg,
-            MaskedPan = result.MaskedPan,
-            CardBrand = result.CardBrand,
-            Amount = result.Amount,
-            Currency = result.Currency,
-            Success = result.Success,
-            CreatedOnUtc = DateTime.UtcNow
-        }, false);
+            await _transactionRepository.InsertAsync(new IntesaTransaction
+            {
+                OrderId = result.Order.Id,
+                Oid = result.Oid,
+                AuthCode = result.AuthCode,
+                Response = result.Response,
+                ProcReturnCode = result.ProcReturnCode,
+                TrxDate = result.TrxDate,
+                MdStatus = result.MdStatus,
+                TransId = result.TransId,
+                HostRefNum = result.HostRefNum,
+                ErrMsg = result.ErrMsg,
+                MdErrorMsg = result.MdErrorMsg,
+                MaskedPan = result.MaskedPan,
+                CardBrand = result.CardBrand,
+                Amount = result.Amount,
+                Currency = result.Currency,
+                Success = result.Success,
+                CreatedOnUtc = DateTime.UtcNow
+            }, false);
+        }
+        catch (Exception exception)
+        {
+            //the transaction log is an audit record, never a precondition of the payment: a failure
+            //here (missing table, column truncation) must not abort a callback that has already been
+            //authenticated - and at the success call site the order is ALREADY marked paid by now
+            await _logger.ErrorAsync("Intesa payment: could not record the gateway transaction (the payment flow was not affected)", exception);
+        }
     }
 
     /// <summary>
@@ -922,7 +951,7 @@ public class IntesaService : IIntesaService
         }
 
         //reconcile the echoed amount/currency/rnd against the attempts stored at redirect time
-        if (!await ReconcileEchoedValuesAsync(order, result))
+        if (!await ReconcileEchoedValuesAsync(order, result, settings))
         {
             await SaveTransactionAsync(result);
             return result;
@@ -999,21 +1028,32 @@ public class IntesaService : IIntesaService
     }
 
     /// <summary>
-    /// Compares the echoed rnd/amount/currency against the redirect attempt stored on the order.
-    /// The echoed rnd must be one of the issued nonces (a single direct keyed read of
-    /// "Payments.Intesa.Attempt.{rnd}"), and the echoed amount/currency must equal exactly what
-    /// THAT attempt sent; the echoed amount is normalised through the same FormatAmount code path
-    /// used to build the request, so formatting/rounding differences cannot cause drift.
-    /// Missing/unparseable attempt data fails closed: a callback that cannot be reconciled is
-    /// never processed.
+    /// Compares the echoed amount/currency against expected values, in two tiers:
+    /// 1. STRONG path - when the echoed rnd matches a redirect attempt stored on the order (a
+    ///    single direct keyed read of "Payments.Intesa.Attempt.{rnd}"), the echoed amount/currency
+    ///    must equal exactly what THAT attempt sent; the echoed amount is normalised through the
+    ///    same FormatAmount code path used to build the request, so formatting/rounding
+    ///    differences cannot cause drift. An unparseable stored attempt fails closed.
+    /// 2. FALLBACK path - when the echoed rnd is NOT among the issued nonces, the callback is NOT
+    ///    rejected: NestPay gateways are observed to return their OWN response nonce in "rnd"
+    ///    rather than echoing ours, so an unknown nonce is expected on genuine callbacks. The
+    ///    fallback logs a warning, records an order note, recomputes the order's expected
+    ///    amount/currency (<see cref="ComputeAmountAndCurrencyAsync"/>) and compares the echo
+    ///    against THAT, failing closed on any mismatch.
+    /// The fallback is safe because the response hash - validated before this method runs - covers
+    /// rnd, amount, currency and oid: if the hash validated, every echoed field is authentic and
+    /// untampered, and replay of an old genuine callback is already handled by the
+    /// PaymentStatus == Paid idempotency guard earlier in ProcessCallbackAsync. The nonce match
+    /// merely selects the strongest comparison source; it is not itself a security control.
     /// </summary>
     /// <param name="order">The order</param>
     /// <param name="result">The parsed callback</param>
+    /// <param name="settings">The plugin settings (already loaded by the caller)</param>
     /// <returns>
     /// A task that represents the asynchronous operation
     /// The task result contains true when everything matches
     /// </returns>
-    protected virtual async Task<bool> ReconcileEchoedValuesAsync(Order order, IntesaCallbackResult result)
+    protected virtual async Task<bool> ReconcileEchoedValuesAsync(Order order, IntesaCallbackResult result, IntesaPaymentSettings settings)
     {
         async Task<bool> failAsync(string reason)
         {
@@ -1025,25 +1065,48 @@ public class IntesaService : IIntesaService
         var attemptRaw = string.IsNullOrEmpty(result.Rnd)
             ? null
             : await _genericAttributeService.GetAttributeAsync<string>(order, $"{IntesaDefaults.AttemptAttributeNamePrefix}{result.Rnd}");
-        if (string.IsNullOrEmpty(attemptRaw))
-            return await failAsync($"echoed rnd '{result.Rnd}' is not among the issued nonces (fail closed)");
 
-        var attempt = attemptRaw.Split(':');
-        if (attempt.Length != 2)
-            return await failAsync("the stored redirect attempt is unparseable (fail closed)");
+        string expectedAmount;
+        string expectedCurrency;
+        string expectedSource;
+        if (!string.IsNullOrEmpty(attemptRaw))
+        {
+            //strong path: the gateway echoed one of our nonces - compare against exactly what
+            //that attempt sent
+            var attempt = attemptRaw.Split(':');
+            if (attempt.Length != 2)
+                return await failAsync("the stored redirect attempt is unparseable (fail closed)");
 
-        var sentAmount = attempt[0];
-        var sentCurrency = attempt[1];
+            expectedAmount = attempt[0];
+            expectedCurrency = attempt[1];
+            expectedSource = "sent";
+        }
+        else
+        {
+            //fallback path: the echoed rnd is not among the issued nonces. This is expected when
+            //the gateway returns its own response nonce instead of echoing ours; the hash already
+            //authenticated every echoed field, so degrade to the order's own expected values
+            //rather than failing closed
+            await _logger.WarningAsync($"Intesa payment callback: echoed rnd '{result.Rnd}' is not among the issued nonces for order {order.CustomOrderNumber}. This is expected when the gateway returns its own response nonce rather than echoing ours; reconciliation is falling back to the order's own expected amount/currency (the response hash has already authenticated the echoed fields)");
+            await AddOrderNoteAsync(order, $"Intesa payment: echoed rnd '{result.Rnd}' is not among the issued nonces (the gateway returned its own response nonce); reconciling against the order's expected amount/currency instead");
+
+            var (recomputed, failureReason) = await ComputeAmountAndCurrencyAsync(order, settings);
+            if (recomputed == null)
+                return await failAsync($"the echoed rnd was unknown and the order's expected amount/currency could not be recomputed for the fallback check ({failureReason})");
+
+            (expectedAmount, expectedCurrency) = recomputed.Value;
+            expectedSource = "order's expected";
+        }
 
         if (!decimal.TryParse(result.Amount, NumberStyles.Number, CultureInfo.InvariantCulture, out var echoedAmount))
             return await failAsync($"unparsable echoed amount '{result.Amount}'");
 
         //normalise the echo through the shared wire-format path (tolerates e.g. "10.0" vs "10.00")
-        if (!string.Equals(FormatAmount(echoedAmount), sentAmount, StringComparison.Ordinal))
-            return await failAsync($"echoed amount '{result.Amount}' does not equal the sent amount '{sentAmount}'");
+        if (!string.Equals(FormatAmount(echoedAmount), expectedAmount, StringComparison.Ordinal))
+            return await failAsync($"echoed amount '{result.Amount}' does not equal the {expectedSource} amount '{expectedAmount}'");
 
-        if (!string.Equals(result.Currency, sentCurrency, StringComparison.Ordinal))
-            return await failAsync($"echoed currency '{result.Currency}' does not equal the sent currency '{sentCurrency}'");
+        if (!string.Equals(result.Currency, expectedCurrency, StringComparison.Ordinal))
+            return await failAsync($"echoed currency '{result.Currency}' does not equal the {expectedSource} currency '{expectedCurrency}'");
 
         return true;
     }
