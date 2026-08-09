@@ -2,7 +2,7 @@
   "Group": "Payment methods",
   "FriendlyName": "Banca Intesa",
   "SystemName": "Payments.Intesa",
-  "Version": "1.00",
+  "Version": "1.01",
   "SupportedVersions": [ "4.90" ],
   "Author": "Demir Agovic",
   "DisplayOrder": 1,
