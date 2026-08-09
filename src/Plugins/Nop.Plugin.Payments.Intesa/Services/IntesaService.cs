@@ -83,6 +83,13 @@ public class IntesaService : IIntesaService
     /// </summary>
     protected const string RndChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
 
+    /// <summary>
+    /// Field names excluded from the "ver3" RESPONSE hash (compared case-insensitively):
+    /// the hash itself plus the fields NestPay documents as never participating
+    /// </summary>
+    private static readonly HashSet<string> _ver3ResponseExcludedFields =
+        new(StringComparer.OrdinalIgnoreCase) { "hash", "encoding", "countdown", "nationalidno" };
+
     #endregion
 
     #region Ctor
@@ -263,15 +270,85 @@ public class IntesaService : IIntesaService
     }
 
     /// <summary>
-    /// Validates the response hash (spec section 5): the plaintext is built from the individually POSTed
-    /// fields named in HASHPARAMS (in order, empty string when absent), escaped and "|"-joined, then
-    /// "|" + escaped storeKey; SHA512 of it must equal the POSTed HASH, compared in constant time over
-    /// the decoded bytes. Because the "hash"/"HASH" form entries merge case-insensitively (see
-    /// GetFormValues), every posted candidate value is tried - only a value computed with the secret
-    /// storeKey can ever match, so extra candidates gain an attacker nothing.
-    /// This method runs BEFORE any database write keyed on the request and logs at most one terse
-    /// fixed-string entry per failure, so an unauthenticated caller cannot flood the log with
-    /// reflected content.
+    /// Computes the legacy "ver1" RESPONSE hash digest: the values of the fields named in HASHPARAMS
+    /// (in order, empty string when absent) concatenated with NO separator and NO escaping, then the
+    /// storeKey appended directly (no separator); SHA1 over the UTF-8 bytes.
+    /// </summary>
+    /// <param name="form">The raw POSTed form</param>
+    /// <param name="paramNames">The field names parsed from HASHPARAMS</param>
+    /// <param name="storeKey">The secret store key</param>
+    /// <returns>The raw 20 digest bytes</returns>
+    protected static byte[] ComputeResponseHashVer1(IFormCollection form, string[] paramNames, string storeKey)
+    {
+        var plaintext = string.Concat(paramNames.Select(name => GetFormValue(form, name))) + storeKey;
+
+        return SHA1.HashData(Encoding.UTF8.GetBytes(plaintext));
+    }
+
+    /// <summary>
+    /// Computes the "ver2" RESPONSE hash digest: the values of the fields named in HASHPARAMS
+    /// (in order, empty string when absent), each escaped, joined with "|", then "|" + escaped
+    /// storeKey; SHA512 over the UTF-8 bytes.
+    /// </summary>
+    /// <param name="form">The raw POSTed form</param>
+    /// <param name="paramNames">The field names parsed from HASHPARAMS</param>
+    /// <param name="storeKey">The secret store key</param>
+    /// <returns>The raw 64 digest bytes</returns>
+    protected static byte[] ComputeResponseHashVer2(IFormCollection form, string[] paramNames, string storeKey)
+    {
+        var plaintext = string.Join("|", paramNames.Select(name => Escape(GetFormValue(form, name)))) + "|" + Escape(storeKey);
+
+        return SHA512.HashData(Encoding.UTF8.GetBytes(plaintext));
+    }
+
+    /// <summary>
+    /// Computes the "ver3" RESPONSE hash digest (no HASHPARAMS is sent under this scheme): every
+    /// POSTed parameter except hash/encoding/countdown/nationalidno (excluded case-insensitively),
+    /// sorted by parameter NAME case-insensitively, each value escaped, joined with "|", then
+    /// "|" + escaped storeKey; SHA512 over the UTF-8 bytes.
+    /// NOTE: sources disagree on whether the bank sorts field names naturally or ordinally; the two
+    /// orderings agree for the standard NestPay response field set (plain ASCII letters/digits), so
+    /// StringComparer.OrdinalIgnoreCase is used here.
+    /// NOTE: all values are hashed as UTF-8 bytes. If a ver3 response ever fails validation while
+    /// carrying non-ASCII values (e.g. Serbian diacritics in BillToName), the posted "encoding"
+    /// field is the next suspect - the bank may have hashed a different byte representation.
+    /// </summary>
+    /// <param name="form">The raw POSTed form</param>
+    /// <param name="storeKey">The secret store key</param>
+    /// <returns>The raw 64 digest bytes</returns>
+    protected static byte[] ComputeResponseHashVer3(IFormCollection form, string storeKey)
+    {
+        var orderedValues = form.Keys
+            .Where(key => !_ver3ResponseExcludedFields.Contains(key))
+            .OrderBy(key => key, StringComparer.OrdinalIgnoreCase)
+            .Select(key => Escape(GetFormValue(form, key)));
+
+        var plaintext = string.Join("|", orderedValues) + "|" + Escape(storeKey);
+
+        return SHA512.HashData(Encoding.UTF8.GetBytes(plaintext));
+    }
+
+    /// <summary>
+    /// Validates the response hash. The gateway signs its callback under one of three schemes, and
+    /// the RESPONSE SHAPE decides which are possible - deliberately NOT the
+    /// IntesaPaymentSettings.HashAlgorithm setting, which governs only the request we send:
+    /// - ver1 (legacy): HASHPARAMS is ":"-separated field names (trailing ":"); SHA1 over the
+    ///   unescaped, unseparated value concatenation + storeKey;
+    /// - ver2: HASHPARAMS is "|"-separated field names; SHA512 over the escaped, "|"-joined values
+    ///   + "|" + escaped storeKey;
+    /// - ver3: HASHPARAMS is not sent at all; every posted field participates (see
+    ///   ComputeResponseHashVer3).
+    /// Because public documentation of these schemes is not authoritative for this bank, the method
+    /// computes every candidate the response shape allows and accepts if ANY matches a posted HASH.
+    /// That is safe: every scheme requires the secret storeKey, so an attacker cannot produce a
+    /// match under any of them. The mandatory-field guarantee (clientid, oid and Response must be
+    /// covered by the hash) is enforced as a POST-condition on the scheme that actually matched,
+    /// not as a pre-filter on HASHPARAMS parsing.
+    /// Comparison is constant-time over the decoded bytes; because the "hash"/"HASH" form entries
+    /// merge case-insensitively (see GetFormValues), every posted candidate value is tried.
+    /// This method runs BEFORE any database write keyed on the request and writes exactly ONE error
+    /// entry per rejected callback (the diagnostic entry on total mismatch includes the sanitised
+    /// form dump but never the storeKey, HASHPARAMSVAL or any rebuilt plaintext).
     /// </summary>
     /// <param name="form">The raw POSTed form</param>
     /// <param name="storeKey">The secret store key</param>
@@ -281,69 +358,155 @@ public class IntesaService : IIntesaService
     /// </returns>
     protected virtual async Task<bool> ValidateResponseHashAsync(IFormCollection form, string storeKey)
     {
-        var hashParams = GetFormValue(form, IntesaDefaults.Fields.HashParams);
         var postedHashes = GetFormValues(form, IntesaDefaults.Fields.ResponseHash);
-
-        //NOTE: validation depends on the gateway posting HASHPARAMS. If the bank's ver3 responses
-        //ever omit it, every callback would be rejected here - confirm against the bank's
-        //Hash v3 document before switching the HashAlgorithm setting to ver3.
-        if (string.IsNullOrEmpty(hashParams) || postedHashes.Count == 0)
+        if (postedHashes.Count == 0)
         {
-            await _logger.ErrorAsync("Intesa payment callback: HASHPARAMS or HASH is missing; the request was not processed");
+            await _logger.ErrorAsync("Intesa payment callback: HASH is missing; the request was not processed");
             return false;
         }
 
-        //NOTE: RemoveEmptyEntries also drops INTERIOR empty tokens (e.g. "a::b"), where Java's
-        //String.split - which NestPay's reference code uses - would keep them as empty field names.
-        //Divergence is only possible if the gateway ever emits an empty name inside HASHPARAMS.
-        var paramNames = hashParams.Split(':', StringSplitOptions.RemoveEmptyEntries);
+        var hashParams = GetFormValue(form, IntesaDefaults.Fields.HashParams);
 
-        //the doc mandates that at least clientid, oid and Response participate in the hash;
-        //a response hashed without them could be forged by replaying unrelated fields
-        var mandatoryNames = new[] { IntesaDefaults.Fields.ClientId, IntesaDefaults.Fields.Oid, IntesaDefaults.Fields.Response };
-        if (mandatoryNames.Any(name => !paramNames.Contains(name, StringComparer.OrdinalIgnoreCase)))
+        //candidate schemes allowed by the response shape, in preference order
+        var candidates = new List<(string Scheme, string[] ParamNames, byte[] Expected)>();
+        char? separator = null;
+        if (!string.IsNullOrEmpty(hashParams))
         {
-            await _logger.ErrorAsync("Intesa payment callback: HASHPARAMS does not contain the mandatory fields (clientid, oid, Response); the request was not processed");
-            return false;
+            //ver2 separates the field names with "|", ver1 with ":" - infer from the content.
+            //NOTE: RemoveEmptyEntries also drops INTERIOR empty tokens (e.g. "a::b"), where Java's
+            //String.split - which NestPay's reference code uses - would keep them as empty field
+            //names. Divergence is only possible if the gateway ever emits an empty name.
+            separator = hashParams.Contains('|') ? '|' : ':';
+            var paramNames = hashParams.Split(separator.Value, StringSplitOptions.RemoveEmptyEntries);
+
+            candidates.Add(("ver2", paramNames, ComputeResponseHashVer2(form, paramNames, storeKey)));
+            candidates.Add(("ver1", paramNames, ComputeResponseHashVer1(form, paramNames, storeKey)));
         }
 
-        //build the plaintext from the individually POSTed fields, never by trusting HASHPARAMSVAL
-        var builtValue = string.Join("|", paramNames.Select(name => Escape(GetFormValue(form, name))));
+        //ver3 sends no HASHPARAMS, but is tried unconditionally: a match still requires the storeKey
+        candidates.Add(("ver3", null, ComputeResponseHashVer3(form, storeKey)));
 
-        var expectedHash = SHA512.HashData(Encoding.UTF8.GetBytes(builtValue + "|" + Escape(storeKey)));
-
-        var valid = false;
-        foreach (var candidate in postedHashes)
+        (string Scheme, string[] ParamNames, byte[] Expected)? match = null;
+        foreach (var candidate in candidates)
         {
-            byte[] candidateBytes;
-            try
+            foreach (var posted in postedHashes)
             {
-                candidateBytes = Convert.FromBase64String(candidate.Trim());
-            }
-            catch (FormatException)
-            {
-                continue;
+                byte[] postedBytes;
+                try
+                {
+                    postedBytes = Convert.FromBase64String(posted.Trim());
+                }
+                catch (FormatException)
+                {
+                    continue;
+                }
+
+                if (CryptographicOperations.FixedTimeEquals(candidate.Expected, postedBytes))
+                {
+                    match = candidate;
+                    break;
+                }
             }
 
-            if (CryptographicOperations.FixedTimeEquals(expectedHash, candidateBytes))
-            {
-                valid = true;
+            if (match != null)
                 break;
-            }
         }
 
-        if (!valid)
+        if (match == null)
         {
-            await _logger.ErrorAsync("Intesa payment callback: response hash validation failed; the request was not processed");
+            await LogResponseHashMismatchAsync(form, hashParams, separator, candidates, postedHashes);
             return false;
         }
 
-        //cross-check only after the hash proved authenticity, so this warning cannot be spammed
-        var postedHashParamsVal = GetFormValue(form, IntesaDefaults.Fields.HashParamsVal);
-        if (!string.Equals(builtValue, postedHashParamsVal, StringComparison.Ordinal))
-            await _logger.WarningAsync("Intesa payment callback: locally built HASHPARAMS values do not equal the posted HASHPARAMSVAL (the hash itself validated against the locally built plaintext)");
+        var (scheme, matchedParamNames, _) = match.Value;
+
+        //POST-condition: the doc mandates that at least clientid, oid and Response participate in
+        //the hash; a hash that covered only unrelated fields could be replayed to forge an outcome
+        if (matchedParamNames != null)
+        {
+            //ver1/ver2: the matched HASHPARAMS tokens must name the mandatory fields.
+            //Exact token equality (OrdinalIgnoreCase): "ReturnOid" must NOT satisfy "oid"
+            var mandatoryNames = new[] { IntesaDefaults.Fields.ClientId, IntesaDefaults.Fields.Oid, IntesaDefaults.Fields.Response };
+            if (mandatoryNames.Any(name => !matchedParamNames.Contains(name, StringComparer.OrdinalIgnoreCase)))
+            {
+                await _logger.ErrorAsync($"Intesa payment callback: the response hash validated using {scheme} but HASHPARAMS ('{hashParams}') does not contain the mandatory fields (clientid, oid, Response); the request was not processed");
+                return false;
+            }
+        }
+        else
+        {
+            //ver3: every posted field participates in the hash, so instead assert the form actually
+            //contains non-empty mandatory fields (ReturnOid is an acceptable stand-in for oid)
+            if (string.IsNullOrEmpty(GetFormValue(form, IntesaDefaults.Fields.ClientId)) ||
+                string.IsNullOrEmpty(GetFormValue(form, IntesaDefaults.Fields.Response)) ||
+                (string.IsNullOrEmpty(GetFormValue(form, IntesaDefaults.Fields.Oid)) &&
+                 string.IsNullOrEmpty(GetFormValue(form, IntesaDefaults.Fields.ReturnOid))))
+            {
+                await _logger.ErrorAsync($"Intesa payment callback: the response hash validated using {scheme} but the form does not contain the mandatory fields (clientid, oid/ReturnOid, Response); the request was not processed");
+                return false;
+            }
+
+            //no HASHPARAMSVAL cross-check for ver3: the scheme does not send it
+        }
+
+        //cross-check only after the hash proved authenticity, so this warning cannot be spammed;
+        //rebuild the exact plaintext the matched scheme hashed (ver1: bare concatenation, ver2:
+        //escaped "|"-join) - HASHPARAMSVAL is never trusted as hash input, only cross-checked
+        if (matchedParamNames != null)
+        {
+            var builtValue = scheme == "ver1"
+                ? string.Concat(matchedParamNames.Select(name => GetFormValue(form, name)))
+                : string.Join("|", matchedParamNames.Select(name => Escape(GetFormValue(form, name))));
+
+            var postedHashParamsVal = GetFormValue(form, IntesaDefaults.Fields.HashParamsVal);
+            if (!string.Equals(builtValue, postedHashParamsVal, StringComparison.Ordinal))
+                await _logger.WarningAsync($"Intesa payment callback: locally built {scheme} HASHPARAMS values do not equal the posted HASHPARAMSVAL (the hash itself validated against the locally built plaintext)");
+        }
+
+        await _logger.InformationAsync($"Intesa payment callback: response hash validated using {scheme}");
 
         return true;
+    }
+
+    /// <summary>
+    /// Writes the SINGLE diagnostic error entry for a callback whose posted HASH matched no
+    /// candidate scheme. Includes the raw HASHPARAMS (field NAMES, not secrets), the inferred
+    /// separator, every computed candidate hash, the posted HASH value(s) and the sanitised form
+    /// dump - enough to diagnose a scheme/escaping divergence from the log alone. Never includes
+    /// the storeKey, HASHPARAMSVAL or any rebuilt plaintext (they carry 3-D Secure material such
+    /// as cavv/md); for HASHPARAMSVAL only the lengths and an equality flag against the ver2
+    /// rebuilt plaintext are logged.
+    /// </summary>
+    /// <param name="form">The raw POSTed form</param>
+    /// <param name="hashParams">The raw HASHPARAMS value (may be empty)</param>
+    /// <param name="separator">The separator inferred from HASHPARAMS, or null when it was absent</param>
+    /// <param name="candidates">The evaluated candidates</param>
+    /// <param name="postedHashes">The posted HASH values</param>
+    /// <returns>A task that represents the asynchronous operation</returns>
+    protected virtual async Task LogResponseHashMismatchAsync(IFormCollection form, string hashParams, char? separator,
+        IReadOnlyList<(string Scheme, string[] ParamNames, byte[] Expected)> candidates, IReadOnlyList<string> postedHashes)
+    {
+        var message = new StringBuilder("Intesa payment callback: response hash validation failed under every candidate scheme; the request was not processed.");
+        message.Append(separator == null
+            ? " HASHPARAMS was not posted (only ver3 was tried)."
+            : $" HASHPARAMS='{hashParams}' (inferred separator: '{separator}').");
+        message.Append($" Schemes tried: {string.Join(", ", candidates.Select(candidate => candidate.Scheme))}.");
+        foreach (var candidate in candidates)
+            message.Append($" Computed {candidate.Scheme} hash: {Convert.ToBase64String(candidate.Expected)}.");
+        message.Append($" Posted HASH value(s): {string.Join(", ", postedHashes)}.");
+
+        //escaping-divergence hint without leaking 3-D Secure values
+        var postedHashParamsVal = GetFormValue(form, IntesaDefaults.Fields.HashParamsVal);
+        var ver2Candidate = candidates.FirstOrDefault(candidate => candidate.Scheme == "ver2");
+        if (!string.IsNullOrEmpty(postedHashParamsVal) && ver2Candidate.ParamNames != null)
+        {
+            var rebuilt = string.Join("|", ver2Candidate.ParamNames.Select(name => Escape(GetFormValue(form, name))));
+            message.Append($" ver2 plaintext vs posted HASHPARAMSVAL: rebuiltLength={rebuilt.Length}; postedHashParamsValLength={postedHashParamsVal.Length}; equal={string.Equals(rebuilt, postedHashParamsVal, StringComparison.Ordinal)}.");
+        }
+
+        message.Append($" Fields: {BuildSanitisedFormDump(form)}");
+
+        await _logger.ErrorAsync(message.ToString());
     }
 
     /// <summary>
@@ -682,7 +845,8 @@ public class IntesaService : IIntesaService
     /// 1. configuration guard + response-hash validation FIRST, before ANY database write keyed on
     ///    the request (no order lookup, no order notes, no logs reflecting form content): until the
     ///    hash proves the POST was produced with the bank's storeKey, every field is
-    ///    attacker-suppliable and must leave no trace beyond a terse fixed-string log entry;
+    ///    attacker-suppliable and must leave no trace beyond a single log entry (a sanitised
+    ///    diagnostic dump on hash mismatch, terse fixed strings otherwise);
     /// 2. the storeKey used is that of the store the callback arrived at (okUrl/failUrl always
     ///    point at the store's own domain); the matched order must then belong to that same store -
     ///    a hash that validated under store A's key can never pay an order of store B;
