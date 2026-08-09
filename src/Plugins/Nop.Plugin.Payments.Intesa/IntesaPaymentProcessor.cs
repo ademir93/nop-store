@@ -342,6 +342,7 @@ public class IntesaPaymentProcessor : BasePlugin, IPaymentMethod, IWidgetPlugin
             ["Plugins.Payments.Intesa.Receipt.Field.ProcReturnCode"] = "Transaction Status Code",
             ["Plugins.Payments.Intesa.Receipt.Field.TrxDate"] = "Transaction Date",
             ["Plugins.Payments.Intesa.Receipt.Field.MdStatus"] = "Status code for the 3D transaction",
+            ["Plugins.Payments.Intesa.Receipt.Field.ErrorMessage"] = "Error message",
             ["Plugins.Payments.Intesa.Receipt.NotAvailable"] = "-",
             ["Plugins.Payments.Intesa.Receipt.Home"] = "Go to home page",
             ["Plugins.Payments.Intesa.Receipt.OrderDetails"] = "Order details"
@@ -363,6 +364,7 @@ public class IntesaPaymentProcessor : BasePlugin, IPaymentMethod, IWidgetPlugin
             ["Plugins.Payments.Intesa.Receipt.Field.ProcReturnCode"] = "Kod statusa transakcije",
             ["Plugins.Payments.Intesa.Receipt.Field.TrxDate"] = "Datum transakcije",
             ["Plugins.Payments.Intesa.Receipt.Field.MdStatus"] = "Statusni kod 3D transakcije",
+            ["Plugins.Payments.Intesa.Receipt.Field.ErrorMessage"] = "Poruka o grešci",
             ["Plugins.Payments.Intesa.Receipt.Home"] = "Početna strana",
             ["Plugins.Payments.Intesa.Receipt.OrderDetails"] = "Detalji narudžbine"
         };

@@ -38,6 +38,11 @@ public record IntesaReceiptModel : BaseNopModel
     public string MdStatus { get; set; }
 
     /// <summary>
+    /// Gets or sets the gateway error message shown when the payment failed
+    /// </summary>
+    public string ErrorMessage { get; set; }
+
+    /// <summary>
     /// Gets or sets a value indicating whether the order is paid
     /// </summary>
     public bool Paid { get; set; }
