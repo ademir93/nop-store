@@ -1,0 +1,156 @@
+/* Banca Intesa payment-icons footer widget.
+   Everything is scoped under .intesa-payment-icons so it cannot leak into the theme. */
+
+.intesa-payment-icons {
+    width: 100%;
+    margin: 0 auto;
+    padding: 1rem 0;
+}
+
+.intesa-payment-icons .intesa-icons-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 14px 18px;
+    margin: 0;
+    padding: 0 10px;
+}
+
+.intesa-payment-icons img {
+    display: block;
+    height: 32px;
+    width: auto;
+    max-width: 100%;
+    margin: 0;
+}
+
+.intesa-payment-icons a {
+    display: inline-flex;
+    align-items: center;
+    line-height: 0;
+    text-decoration: none;
+    border: 0;
+    background: none;
+}
+
+/* per-logo height overrides: the source PNGs have very different aspect ratios,
+   so square/box logos are kept shorter and wide wordmarks slightly taller */
+.intesa-payment-icons .intesa-icon--maestro,
+.intesa-payment-icons .intesa-icon--mastercard {
+    height: 34px;
+}
+
+.intesa-payment-icons .intesa-icon--amex {
+    height: 30px;
+}
+
+.intesa-payment-icons .intesa-icon--visa-secure {
+    height: 34px;
+}
+
+.intesa-payment-icons .intesa-icon--dinacard {
+    height: 24px;
+}
+
+.intesa-payment-icons .intesa-icon--visa {
+    height: 22px;
+}
+
+.intesa-payment-icons .intesa-icon--dinacard-secure {
+    height: 28px;
+}
+
+.intesa-payment-icons .intesa-icon--mc-idcheck {
+    height: 22px;
+}
+
+.intesa-payment-icons .intesa-icon--intesa {
+    height: 30px;
+}
+
+@media (max-width: 1000px) {
+    .intesa-payment-icons .intesa-icons-row {
+        gap: 12px 14px;
+    }
+
+    .intesa-payment-icons img {
+        height: 27px;
+    }
+
+    .intesa-payment-icons .intesa-icon--maestro,
+    .intesa-payment-icons .intesa-icon--mastercard {
+        height: 29px;
+    }
+
+    .intesa-payment-icons .intesa-icon--amex {
+        height: 26px;
+    }
+
+    .intesa-payment-icons .intesa-icon--visa-secure {
+        height: 29px;
+    }
+
+    .intesa-payment-icons .intesa-icon--dinacard {
+        height: 20px;
+    }
+
+    .intesa-payment-icons .intesa-icon--visa {
+        height: 19px;
+    }
+
+    .intesa-payment-icons .intesa-icon--dinacard-secure {
+        height: 24px;
+    }
+
+    .intesa-payment-icons .intesa-icon--mc-idcheck {
+        height: 19px;
+    }
+
+    .intesa-payment-icons .intesa-icon--intesa {
+        height: 26px;
+    }
+}
+
+@media (max-width: 600px) {
+    .intesa-payment-icons .intesa-icons-row {
+        gap: 10px 12px;
+    }
+
+    .intesa-payment-icons img {
+        height: 22px;
+    }
+
+    .intesa-payment-icons .intesa-icon--maestro,
+    .intesa-payment-icons .intesa-icon--mastercard {
+        height: 24px;
+    }
+
+    .intesa-payment-icons .intesa-icon--amex {
+        height: 21px;
+    }
+
+    .intesa-payment-icons .intesa-icon--visa-secure {
+        height: 24px;
+    }
+
+    .intesa-payment-icons .intesa-icon--dinacard {
+        height: 17px;
+    }
+
+    .intesa-payment-icons .intesa-icon--visa {
+        height: 16px;
+    }
+
+    .intesa-payment-icons .intesa-icon--dinacard-secure {
+        height: 20px;
+    }
+
+    .intesa-payment-icons .intesa-icon--mc-idcheck {
+        height: 16px;
+    }
+
+    .intesa-payment-icons .intesa-icon--intesa {
+        height: 21px;
+    }
+}

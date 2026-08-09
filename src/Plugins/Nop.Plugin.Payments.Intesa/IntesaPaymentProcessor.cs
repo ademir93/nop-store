@@ -1,20 +1,23 @@
 using Microsoft.AspNetCore.Http;
 using Nop.Core;
+using Nop.Core.Domain.Cms;
 using Nop.Core.Domain.Orders;
 using Nop.Core.Domain.Payments;
 using Nop.Plugin.Payments.Intesa.Components;
+using Nop.Services.Cms;
 using Nop.Services.Configuration;
 using Nop.Services.Localization;
 using Nop.Services.Orders;
 using Nop.Services.Payments;
 using Nop.Services.Plugins;
+using Nop.Web.Framework.Infrastructure;
 
 namespace Nop.Plugin.Payments.Intesa;
 
 /// <summary>
 /// Banca Intesa (NestPay 3D Pay Hosting) payment processor
 /// </summary>
-public class IntesaPaymentProcessor : BasePlugin, IPaymentMethod
+public class IntesaPaymentProcessor : BasePlugin, IPaymentMethod, IWidgetPlugin
 {
     #region Fields
 
@@ -25,6 +28,7 @@ public class IntesaPaymentProcessor : BasePlugin, IPaymentMethod
     protected readonly ISettingService _settingService;
     protected readonly IWebHelper _webHelper;
     protected readonly PaymentSettings _paymentSettings;
+    protected readonly WidgetSettings _widgetSettings;
 
     #endregion
 
@@ -36,7 +40,8 @@ public class IntesaPaymentProcessor : BasePlugin, IPaymentMethod
         IOrderTotalCalculationService orderTotalCalculationService,
         ISettingService settingService,
         IWebHelper webHelper,
-        PaymentSettings paymentSettings)
+        PaymentSettings paymentSettings,
+        WidgetSettings widgetSettings)
     {
         _httpContextAccessor = httpContextAccessor;
         _localizationService = localizationService;
@@ -45,6 +50,7 @@ public class IntesaPaymentProcessor : BasePlugin, IPaymentMethod
         _settingService = settingService;
         _webHelper = webHelper;
         _paymentSettings = paymentSettings;
+        _widgetSettings = widgetSettings;
     }
 
     #endregion
@@ -248,6 +254,28 @@ public class IntesaPaymentProcessor : BasePlugin, IPaymentMethod
     }
 
     /// <summary>
+    /// Gets widget zones where this widget should be rendered
+    /// </summary>
+    /// <returns>
+    /// A task that represents the asynchronous operation
+    /// The task result contains the widget zones
+    /// </returns>
+    public Task<IList<string>> GetWidgetZonesAsync()
+    {
+        return Task.FromResult<IList<string>>(new List<string> { PublicWidgetZones.Footer });
+    }
+
+    /// <summary>
+    /// Gets a type of a view component for displaying widget
+    /// </summary>
+    /// <param name="widgetZone">Name of the widget zone</param>
+    /// <returns>View component type</returns>
+    public Type GetWidgetViewComponent(string widgetZone)
+    {
+        return typeof(PaymentIconsViewComponent);
+    }
+
+    /// <summary>
     /// Install the plugin
     /// </summary>
     /// <returns>A task that represents the asynchronous operation</returns>
@@ -304,6 +332,13 @@ public class IntesaPaymentProcessor : BasePlugin, IPaymentMethod
             ["Plugins.Payments.Intesa.Landing.Continue"] = "Continue"
         });
 
+        //activate the payment-icons widget
+        if (!_widgetSettings.ActiveWidgetSystemNames.Contains(IntesaDefaults.SystemName))
+        {
+            _widgetSettings.ActiveWidgetSystemNames.Add(IntesaDefaults.SystemName);
+            await _settingService.SaveSettingAsync(_widgetSettings);
+        }
+
         await base.InstallAsync();
     }
 
@@ -318,6 +353,13 @@ public class IntesaPaymentProcessor : BasePlugin, IPaymentMethod
 
         //locales (every key registered by the plugin starts with this prefix)
         await _localizationService.DeleteLocaleResourcesAsync(IntesaDefaults.LocaleResourcesPrefix);
+
+        //deactivate the payment-icons widget
+        if (_widgetSettings.ActiveWidgetSystemNames.Contains(IntesaDefaults.SystemName))
+        {
+            _widgetSettings.ActiveWidgetSystemNames.Remove(IntesaDefaults.SystemName);
+            await _settingService.SaveSettingAsync(_widgetSettings);
+        }
 
         await base.UninstallAsync();
     }
@@ -369,6 +411,11 @@ public class IntesaPaymentProcessor : BasePlugin, IPaymentMethod
     /// Gets a value indicating whether we should display a payment information page for this plugin
     /// </summary>
     public bool SkipPaymentInfo => false;
+
+    /// <summary>
+    /// Gets a value indicating whether to hide this plugin on the widget list page in admin area
+    /// </summary>
+    public bool HideInWidgetList => false;
 
     #endregion
 }
