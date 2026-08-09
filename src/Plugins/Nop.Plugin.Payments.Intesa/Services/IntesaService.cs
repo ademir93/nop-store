@@ -14,6 +14,7 @@ using Nop.Services.Configuration;
 using Nop.Services.Directory;
 using Nop.Services.Logging;
 using Nop.Services.Orders;
+using Nop.Services.Security;
 
 namespace Nop.Plugin.Payments.Intesa.Services;
 
@@ -28,6 +29,7 @@ public class IntesaService : IIntesaService
     protected readonly IAddressService _addressService;
     protected readonly ICountryService _countryService;
     protected readonly ICurrencyService _currencyService;
+    protected readonly IEncryptionService _encryptionService;
     protected readonly IGenericAttributeService _genericAttributeService;
     protected readonly ILogger _logger;
     protected readonly IOrderProcessingService _orderProcessingService;
@@ -98,6 +100,7 @@ public class IntesaService : IIntesaService
         IAddressService addressService,
         ICountryService countryService,
         ICurrencyService currencyService,
+        IEncryptionService encryptionService,
         IGenericAttributeService genericAttributeService,
         ILogger logger,
         IOrderProcessingService orderProcessingService,
@@ -112,6 +115,7 @@ public class IntesaService : IIntesaService
         _addressService = addressService;
         _countryService = countryService;
         _currencyService = currencyService;
+        _encryptionService = encryptionService;
         _genericAttributeService = genericAttributeService;
         _logger = logger;
         _orderProcessingService = orderProcessingService;
@@ -1138,15 +1142,20 @@ public class IntesaService : IIntesaService
         order.AuthorizationTransactionId = result.TransId;
         order.AuthorizationTransactionCode = result.AuthCode;
         order.AuthorizationTransactionResult = $"Response={result.Response}; ProcReturnCode={result.ProcReturnCode}; mdStatus={result.MdStatus}; AuthCode={result.AuthCode}; HostRefNum={result.HostRefNum}";
+        //these Order columns are contractually stored encrypted (see OrderProcessingService),
+        //and the admin order page decrypts them unconditionally, so plaintext throws FormatException
         if (!string.IsNullOrEmpty(result.MaskedPan))
-            order.MaskedCreditCardNumber = result.MaskedPan;
+            order.MaskedCreditCardNumber = _encryptionService.EncryptText(result.MaskedPan);
         if (!string.IsNullOrEmpty(result.CardBrand))
-            order.CardType = result.CardBrand;
+            order.CardType = _encryptionService.EncryptText(result.CardBrand);
         await _orderService.UpdateOrderAsync(order);
 
         if (_orderProcessingService.CanMarkOrderAsPaid(order))
         {
-            await _orderProcessingService.MarkOrderAsPaidAsync(order);
+            //the scope tells the plugin's OrderStatusChangedEvent consumer to revert the automatic
+            //Pending -> Processing transition: the merchant wants the order status left untouched by payment
+            using (IntesaOrderStatusScope.Suppress())
+                await _orderProcessingService.MarkOrderAsPaidAsync(order);
             await AddOrderNoteAsync(order, $"Intesa payment: payment approved and order marked as paid. TransId={result.TransId}; AuthCode={result.AuthCode}; HostRefNum={result.HostRefNum}; mdStatus={result.MdStatus}; MaskedPan={result.MaskedPan}; CardBrand={result.CardBrand}");
             await _logger.InformationAsync($"Intesa payment: order {order.CustomOrderNumber} marked as paid. TransId={result.TransId}; AuthCode={result.AuthCode}");
         }
