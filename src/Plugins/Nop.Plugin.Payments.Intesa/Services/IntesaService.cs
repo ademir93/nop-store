@@ -981,7 +981,13 @@ public class IntesaService : IIntesaService
     }
 
     /// <summary>
-    /// Gets the most recent transaction row recorded for an order (null when the order has none)
+    /// Gets the most recent transaction row recorded for an order (null when the order has none).
+    /// Query failures are swallowed BY DESIGN (logged, never rethrown), mirroring
+    /// <see cref="SaveTransactionAsync"/>: this feeds the customer-facing receipt page, and the
+    /// transaction log is an audit record rather than a precondition of it. A failure here (e.g.
+    /// the table is missing because the plugin was upgraded without a plugin.json version bump)
+    /// must degrade the receipt to the values already held on the order, never throw a 500 at a
+    /// customer who has just been charged.
     /// </summary>
     /// <param name="orderId">The order identifier</param>
     /// <returns>
@@ -990,10 +996,19 @@ public class IntesaService : IIntesaService
     /// </returns>
     public virtual async Task<IntesaTransaction> GetLatestTransactionAsync(int orderId)
     {
-        return await _transactionRepository.Table
-            .Where(transaction => transaction.OrderId == orderId)
-            .OrderByDescending(transaction => transaction.Id)
-            .FirstOrDefaultAsync();
+        try
+        {
+            return await _transactionRepository.Table
+                .Where(transaction => transaction.OrderId == orderId)
+                .OrderByDescending(transaction => transaction.Id)
+                .FirstOrDefaultAsync();
+        }
+        catch (Exception exception)
+        {
+            await _logger.ErrorAsync($"Intesa payment: could not read the gateway transaction log for order {orderId}; the receipt page will fall back to the order's own values", exception);
+
+            return null;
+        }
     }
 
     /// <summary>

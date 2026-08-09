@@ -60,6 +60,14 @@
                         <td data-label="@valueHeader">@(string.IsNullOrEmpty(row.Value) ? notAvailable : row.Value)</td>
                     </tr>
                 }
+                @if (!Model.Paid && !string.IsNullOrEmpty(Model.ErrorMessage))
+                {
+                    <tr>
+                        <td data-label="@parameterHeader">ErrMsg</td>
+                        <td data-label="@descriptionHeader">@T("Plugins.Payments.Intesa.Receipt.Field.ErrorMessage")</td>
+                        <td data-label="@valueHeader">@Model.ErrorMessage</td>
+                    </tr>
+                }
             </tbody>
         </table>
         <div class="buttons">

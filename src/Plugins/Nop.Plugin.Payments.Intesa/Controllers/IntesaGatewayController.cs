@@ -191,6 +191,7 @@ public class IntesaGatewayController : Controller
             ProcReturnCode = transaction?.ProcReturnCode,
             TrxDate = transaction?.TrxDate,
             MdStatus = transaction?.MdStatus,
+            ErrorMessage = !string.IsNullOrEmpty(transaction?.ErrMsg) ? transaction.ErrMsg : transaction?.MdErrorMsg,
             Paid = order.PaymentStatus == PaymentStatus.Paid,
             OrderDetailsId = order.Id
         };
