@@ -1,0 +1,70 @@
+@model IntesaReceiptModel
+@{
+    Layout = "_ColumnsOne";
+
+    NopHtml.AddCssFileParts("~/Plugins/Payments.Intesa/Content/css/styles.css", null);
+
+    NopHtml.AddTitleParts(T("Plugins.Payments.Intesa.Receipt.Title").Text);
+    //the checkout-page class ancestry is required, not decorative: it is what gives .button-1
+    //its theme styling on this page
+    NopHtml.AppendPageCssClassParts("html-checkout-page");
+    NopHtml.AppendPageCssClassParts("html-intesa-receipt-page");
+
+    var parameterHeader = T("Plugins.Payments.Intesa.Receipt.Column.Parameter").Text;
+    var descriptionHeader = T("Plugins.Payments.Intesa.Receipt.Column.Description").Text;
+    var valueHeader = T("Plugins.Payments.Intesa.Receipt.Column.Value").Text;
+    var notAvailable = T("Plugins.Payments.Intesa.Receipt.NotAvailable").Text;
+
+    //the literal NestPay parameter names paired with their localized descriptions and values
+    var rows = new[]
+    {
+        (Parameter: "order ID", Description: T("Plugins.Payments.Intesa.Receipt.Field.OrderId").Text, Value: Model.OrderId),
+        (Parameter: "AuthCode", Description: T("Plugins.Payments.Intesa.Receipt.Field.AuthCode").Text, Value: Model.AuthCode),
+        (Parameter: "Response", Description: T("Plugins.Payments.Intesa.Receipt.Field.Response").Text, Value: Model.Response),
+        (Parameter: "ProcReturnCode", Description: T("Plugins.Payments.Intesa.Receipt.Field.ProcReturnCode").Text, Value: Model.ProcReturnCode),
+        (Parameter: "EXTRA.TRXDATE", Description: T("Plugins.Payments.Intesa.Receipt.Field.TrxDate").Text, Value: Model.TrxDate),
+        (Parameter: "mdStatus", Description: T("Plugins.Payments.Intesa.Receipt.Field.MdStatus").Text, Value: Model.MdStatus)
+    };
+}
+<div class="page checkout-page order-completed-page intesa-receipt-page">
+    <div class="page-title">
+        <h1>@T("Plugins.Payments.Intesa.Receipt.Title")</h1>
+    </div>
+    <div class="page-body checkout-data">
+        <div class="section order-completed">
+            <div class="title">
+                @if (Model.Paid)
+                {
+                    <strong>@T("Plugins.Payments.Intesa.Receipt.SuccessMessage")</strong>
+                }
+                else
+                {
+                    <strong>@T("Plugins.Payments.Intesa.Receipt.FailMessage")</strong>
+                }
+            </div>
+        </div>
+        <table class="intesa-receipt-table">
+            <thead>
+                <tr>
+                    <th>@parameterHeader</th>
+                    <th>@descriptionHeader</th>
+                    <th>@valueHeader</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var row in rows)
+                {
+                    <tr>
+                        <td data-label="@parameterHeader">@row.Parameter</td>
+                        <td data-label="@descriptionHeader">@row.Description</td>
+                        <td data-label="@valueHeader">@(string.IsNullOrEmpty(row.Value) ? notAvailable : row.Value)</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+        <div class="buttons">
+            <button type="button" class="button-1 order-completed-continue-button" onclick="setLocation('@Url.RouteUrl(NopRouteNames.General.HOMEPAGE)')">@T("Plugins.Payments.Intesa.Receipt.Home")</button>
+            <button type="button" class="button-2 intesa-receipt-order-button" onclick="setLocation('@Url.RouteUrl(NopRouteNames.Standard.ORDER_DETAILS, new { orderId = Model.OrderDetailsId })')">@T("Plugins.Payments.Intesa.Receipt.OrderDetails")</button>
+        </div>
+    </div>
+</div>

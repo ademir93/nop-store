@@ -27,6 +27,7 @@
     <None Remove="Views\Landing.cshtml" />
     <None Remove="Views\PaymentIcons.cshtml" />
     <None Remove="Views\PaymentInfo.cshtml" />
+    <None Remove="Views\Receipt.cshtml" />
     <None Remove="Views\Redirect.cshtml" />
     <None Remove="Views\_ViewImports.cshtml" />
   </ItemGroup>
@@ -78,6 +79,9 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
     <Content Include="Views\PaymentInfo.cshtml">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="Views\Receipt.cshtml">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
     <Content Include="Views\Redirect.cshtml">

@@ -3,6 +3,7 @@ using Nop.Core;
 using Nop.Core.Domain.Orders;
 using Nop.Core.Domain.Payments;
 using Nop.Core.Http;
+using Nop.Plugin.Payments.Intesa.Models;
 using Nop.Plugin.Payments.Intesa.Services;
 using Nop.Services.Logging;
 using Nop.Services.Orders;
@@ -142,6 +143,7 @@ public class IntesaGatewayController : Controller
     /// visitor there and bounce them to the homepage. This interstitial renders without needing the
     /// session (keyed by the unguessable order GUID) and navigates CLIENT-side (JS, with a noscript
     /// link) - that navigation is same-site, so the cookie is sent and the customer reaches the page.
+    /// It always forwards to the receipt page, which shows the bank's transaction result.
     /// </summary>
     /// <param name="orderGuid">The order GUID</param>
     public async Task<IActionResult> Landing(Guid orderGuid)
@@ -150,10 +152,8 @@ public class IntesaGatewayController : Controller
         if (order == null || order.Deleted)
             return RedirectToRoute(NopRouteNames.General.HOMEPAGE);
 
-        //paid => order-completed page; still pending (declined/failed) => order details for retry
-        var targetUrl = order.PaymentStatus == PaymentStatus.Paid
-            ? Url.RouteUrl(NopRouteNames.Standard.CHECKOUT_COMPLETED, new { orderId = order.Id })
-            : Url.RouteUrl(NopRouteNames.Standard.ORDER_DETAILS, new { orderId = order.Id });
+        //the receipt page renders the bank's result for both successful and failed payments
+        var targetUrl = Url.RouteUrl(IntesaDefaults.ReceiptRouteName, new { orderGuid = order.OrderGuid });
 
         //Url.RouteUrl returns null on generation failure; an empty target would make the view's
         //location.replace('') reload this page in a tight loop - fall back to the store homepage
@@ -161,6 +161,41 @@ public class IntesaGatewayController : Controller
             targetUrl = _webHelper.GetStoreLocation();
 
         return View("~/Plugins/Payments.Intesa/Views/Landing.cshtml", targetUrl);
+    }
+
+    /// <summary>
+    /// Post-payment receipt page: renders the bank's transaction result (order ID, AuthCode,
+    /// Response, ProcReturnCode, transaction date, mdStatus). Like <see cref="Landing"/> it is
+    /// keyed by the unguessable order GUID because the customer session may not be established
+    /// yet at this point in the callback chain (the bank's cross-site POST does not reliably
+    /// carry the customer cookie).
+    /// </summary>
+    /// <param name="orderGuid">The order GUID</param>
+    public async Task<IActionResult> Receipt(Guid orderGuid)
+    {
+        var order = await _orderService.GetOrderByGuidAsync(orderGuid);
+        if (order == null || order.Deleted)
+            return RedirectToRoute(NopRouteNames.General.HOMEPAGE);
+
+        //only orders placed with this plugin have a bank transaction to display
+        if (!string.Equals(order.PaymentMethodSystemName, IntesaDefaults.SystemName, StringComparison.OrdinalIgnoreCase))
+            return RedirectToRoute(NopRouteNames.General.HOMEPAGE);
+
+        var transaction = await _intesaService.GetLatestTransactionAsync(order.Id);
+
+        var model = new IntesaReceiptModel
+        {
+            OrderId = transaction?.Oid ?? order.CustomOrderNumber,
+            AuthCode = transaction?.AuthCode,
+            Response = transaction?.Response,
+            ProcReturnCode = transaction?.ProcReturnCode,
+            TrxDate = transaction?.TrxDate,
+            MdStatus = transaction?.MdStatus,
+            Paid = order.PaymentStatus == PaymentStatus.Paid,
+            OrderDetailsId = order.Id
+        };
+
+        return View("~/Plugins/Payments.Intesa/Views/Receipt.cshtml", model);
     }
 
     #endregion

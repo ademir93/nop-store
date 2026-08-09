@@ -154,3 +154,69 @@
         height: 21px;
     }
 }
+
+/* Post-payment receipt page.
+   Everything is scoped under .intesa-receipt-page so it cannot leak into the theme. */
+
+.intesa-receipt-page .intesa-receipt-table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 20px 0;
+}
+
+.intesa-receipt-page .intesa-receipt-table th {
+    text-align: left;
+    background: #4f81bd;
+    color: #fff;
+    font-weight: 600;
+    padding: 10px 12px;
+}
+
+.intesa-receipt-page .intesa-receipt-table td {
+    padding: 10px 12px;
+    border-bottom: 1px solid #e5e5e5;
+    vertical-align: top;
+}
+
+.intesa-receipt-page .intesa-receipt-table tbody tr:nth-child(even) {
+    background: #f4f8fc;
+}
+
+.intesa-receipt-page .intesa-receipt-table td:first-child {
+    font-family: Consolas, Monaco, monospace;
+    white-space: nowrap;
+}
+
+.intesa-receipt-page .buttons {
+    margin-top: 20px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+}
+
+/* collapse the table to stacked label/value rows on narrow screens */
+@media (max-width: 640px) {
+    .intesa-receipt-page .intesa-receipt-table thead {
+        display: none;
+    }
+
+    .intesa-receipt-page .intesa-receipt-table tr {
+        display: block;
+        border-bottom: 1px solid #e5e5e5;
+        padding: 8px 0;
+    }
+
+    .intesa-receipt-page .intesa-receipt-table td {
+        display: block;
+        padding: 6px 0;
+        border-bottom: 0;
+        white-space: normal;
+    }
+
+    .intesa-receipt-page .intesa-receipt-table td:before {
+        content: attr(data-label);
+        font-weight: 600;
+        display: block;
+        color: #666;
+    }
+}

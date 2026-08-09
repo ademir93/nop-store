@@ -329,8 +329,46 @@ public class IntesaPaymentProcessor : BasePlugin, IPaymentMethod, IWidgetPlugin
             ["Plugins.Payments.Intesa.Redirect.Continue"] = "Continue to payment",
             ["Plugins.Payments.Intesa.Landing.Title"] = "Completing your order...",
             ["Plugins.Payments.Intesa.Landing.Text"] = "Completing your order, please wait...",
-            ["Plugins.Payments.Intesa.Landing.Continue"] = "Continue"
+            ["Plugins.Payments.Intesa.Landing.Continue"] = "Continue",
+            ["Plugins.Payments.Intesa.Receipt.Title"] = "Payment result",
+            ["Plugins.Payments.Intesa.Receipt.SuccessMessage"] = "Your payment has been successfully processed.",
+            ["Plugins.Payments.Intesa.Receipt.FailMessage"] = "The payment was not completed. No amount has been charged.",
+            ["Plugins.Payments.Intesa.Receipt.Column.Parameter"] = "Parameter",
+            ["Plugins.Payments.Intesa.Receipt.Column.Description"] = "Description",
+            ["Plugins.Payments.Intesa.Receipt.Column.Value"] = "Value",
+            ["Plugins.Payments.Intesa.Receipt.Field.OrderId"] = "Order ID",
+            ["Plugins.Payments.Intesa.Receipt.Field.AuthCode"] = "Authorization Code",
+            ["Plugins.Payments.Intesa.Receipt.Field.Response"] = "Payment Status",
+            ["Plugins.Payments.Intesa.Receipt.Field.ProcReturnCode"] = "Transaction Status Code",
+            ["Plugins.Payments.Intesa.Receipt.Field.TrxDate"] = "Transaction Date",
+            ["Plugins.Payments.Intesa.Receipt.Field.MdStatus"] = "Status code for the 3D transaction",
+            ["Plugins.Payments.Intesa.Receipt.NotAvailable"] = "-",
+            ["Plugins.Payments.Intesa.Receipt.Home"] = "Go to home page",
+            ["Plugins.Payments.Intesa.Receipt.OrderDetails"] = "Order details"
         });
+
+        //Serbian receipt-page translations for both scripts; the per-culture overload is a no-op
+        //when no language with that culture is installed, so registering them is always safe
+        var serbianResources = new Dictionary<string, string>
+        {
+            ["Plugins.Payments.Intesa.Receipt.Title"] = "Rezultat plaćanja",
+            ["Plugins.Payments.Intesa.Receipt.SuccessMessage"] = "Vaše plaćanje je uspešno obavljeno.",
+            ["Plugins.Payments.Intesa.Receipt.FailMessage"] = "Plaćanje nije završeno. Nijedan iznos nije naplaćen.",
+            ["Plugins.Payments.Intesa.Receipt.Column.Parameter"] = "Parametar",
+            ["Plugins.Payments.Intesa.Receipt.Column.Description"] = "Opis",
+            ["Plugins.Payments.Intesa.Receipt.Column.Value"] = "Vrednost",
+            ["Plugins.Payments.Intesa.Receipt.Field.OrderId"] = "Broj narudžbine",
+            ["Plugins.Payments.Intesa.Receipt.Field.AuthCode"] = "Autorizacioni kod",
+            ["Plugins.Payments.Intesa.Receipt.Field.Response"] = "Status transakcije",
+            ["Plugins.Payments.Intesa.Receipt.Field.ProcReturnCode"] = "Kod statusa transakcije",
+            ["Plugins.Payments.Intesa.Receipt.Field.TrxDate"] = "Datum transakcije",
+            ["Plugins.Payments.Intesa.Receipt.Field.MdStatus"] = "Statusni kod 3D transakcije",
+            ["Plugins.Payments.Intesa.Receipt.Home"] = "Početna strana",
+            ["Plugins.Payments.Intesa.Receipt.OrderDetails"] = "Detalji narudžbine"
+        };
+        foreach (var culture in new[] { "sr-Latn-RS", "sr-Cyrl-RS" })
+            foreach (var (resourceName, resourceValue) in serbianResources)
+                await _localizationService.AddOrUpdateLocaleResourceAsync(resourceName, resourceValue, culture);
 
         //activate the payment-icons widget
         if (!_widgetSettings.ActiveWidgetSystemNames.Contains(IntesaDefaults.SystemName))

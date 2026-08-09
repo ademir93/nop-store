@@ -6,6 +6,8 @@ using Nop.Core;
 using Nop.Core.Domain.Directory;
 using Nop.Core.Domain.Orders;
 using Nop.Core.Domain.Payments;
+using Nop.Data;
+using Nop.Plugin.Payments.Intesa.Domain;
 using Nop.Plugin.Payments.Intesa.Models;
 using Nop.Services.Common;
 using Nop.Services.Configuration;
@@ -30,6 +32,7 @@ public class IntesaService : IIntesaService
     protected readonly ILogger _logger;
     protected readonly IOrderProcessingService _orderProcessingService;
     protected readonly IOrderService _orderService;
+    protected readonly IRepository<IntesaTransaction> _transactionRepository;
     protected readonly ISettingService _settingService;
     protected readonly IStateProvinceService _stateProvinceService;
     protected readonly IStoreContext _storeContext;
@@ -92,6 +95,7 @@ public class IntesaService : IIntesaService
         ILogger logger,
         IOrderProcessingService orderProcessingService,
         IOrderService orderService,
+        IRepository<IntesaTransaction> transactionRepository,
         ISettingService settingService,
         IStateProvinceService stateProvinceService,
         IStoreContext storeContext,
@@ -105,6 +109,7 @@ public class IntesaService : IIntesaService
         _logger = logger;
         _orderProcessingService = orderProcessingService;
         _orderService = orderService;
+        _transactionRepository = transactionRepository;
         _settingService = settingService;
         _stateProvinceService = stateProvinceService;
         _storeContext = storeContext;
@@ -433,6 +438,39 @@ public class IntesaService : IIntesaService
     }
 
     /// <summary>
+    /// Records the parsed callback as a transaction row, so every attempt on an order is retained
+    /// and the receipt page can be rendered from structured data rather than parsed order notes
+    /// </summary>
+    /// <param name="result">The parsed callback outcome</param>
+    /// <returns>A task that represents the asynchronous operation</returns>
+    protected virtual async Task SaveTransactionAsync(IntesaCallbackResult result)
+    {
+        if (result.Order == null)
+            return;
+
+        await _transactionRepository.InsertAsync(new IntesaTransaction
+        {
+            OrderId = result.Order.Id,
+            Oid = result.Oid,
+            AuthCode = result.AuthCode,
+            Response = result.Response,
+            ProcReturnCode = result.ProcReturnCode,
+            TrxDate = result.TrxDate,
+            MdStatus = result.MdStatus,
+            TransId = result.TransId,
+            HostRefNum = result.HostRefNum,
+            ErrMsg = result.ErrMsg,
+            MdErrorMsg = result.MdErrorMsg,
+            MaskedPan = result.MaskedPan,
+            CardBrand = result.CardBrand,
+            Amount = result.Amount,
+            Currency = result.Currency,
+            Success = result.Success,
+            CreatedOnUtc = DateTime.UtcNow
+        }, false);
+    }
+
+    /// <summary>
     /// Builds a sanitised single-line dump of the callback fields for order notes/logs.
     /// Hash secret material (hash/HASH, HASHPARAMSVAL) and 3-D Secure authentication material
     /// (cavv, md, eci, xid) are never included.
@@ -715,12 +753,16 @@ public class IntesaService : IIntesaService
         if (order.PaymentStatus == PaymentStatus.Paid)
         {
             result.AlreadyPaid = true;
+            await SaveTransactionAsync(result);
             return result;
         }
 
         //reconcile the echoed amount/currency/rnd against the attempts stored at redirect time
         if (!await ReconcileEchoedValuesAsync(order, result))
+        {
+            await SaveTransactionAsync(result);
             return result;
+        }
 
         //the payment succeeded only if every gateway condition holds
         var approved = string.Equals(result.Response, "Approved", StringComparison.OrdinalIgnoreCase);
@@ -739,7 +781,26 @@ public class IntesaService : IIntesaService
             //the order intentionally stays Pending so the customer can retry the payment
         }
 
+        //record the attempt only after result.Success has its final value
+        await SaveTransactionAsync(result);
+
         return result;
+    }
+
+    /// <summary>
+    /// Gets the most recent transaction row recorded for an order (null when the order has none)
+    /// </summary>
+    /// <param name="orderId">The order identifier</param>
+    /// <returns>
+    /// A task that represents the asynchronous operation
+    /// The task result contains the latest transaction or null
+    /// </returns>
+    public virtual async Task<IntesaTransaction> GetLatestTransactionAsync(int orderId)
+    {
+        return await _transactionRepository.Table
+            .Where(transaction => transaction.OrderId == orderId)
+            .OrderByDescending(transaction => transaction.Id)
+            .FirstOrDefaultAsync();
     }
 
     /// <summary>
@@ -758,6 +819,7 @@ public class IntesaService : IIntesaService
         result.AuthCode = GetFormValue(form, IntesaDefaults.Fields.AuthCode);
         result.TransId = GetFormValue(form, IntesaDefaults.Fields.TransId);
         result.HostRefNum = GetFormValue(form, IntesaDefaults.Fields.HostRefNum);
+        result.TrxDate = GetFormValue(form, IntesaDefaults.Fields.TrxDate);
         result.ErrMsg = GetFormValue(form, IntesaDefaults.Fields.ErrMsg);
         result.MdErrorMsg = GetFormValue(form, IntesaDefaults.Fields.MdErrorMsg);
         result.MaskedPan = GetFormValue(form, IntesaDefaults.Fields.MaskedPan);
@@ -832,6 +894,7 @@ public class IntesaService : IIntesaService
     protected virtual async Task MarkOrderAsPaidAsync(Order order, IntesaCallbackResult result)
     {
         order.AuthorizationTransactionId = result.TransId;
+        order.AuthorizationTransactionCode = result.AuthCode;
         order.AuthorizationTransactionResult = $"Response={result.Response}; ProcReturnCode={result.ProcReturnCode}; mdStatus={result.MdStatus}; AuthCode={result.AuthCode}; HostRefNum={result.HostRefNum}";
         if (!string.IsNullOrEmpty(result.MaskedPan))
             order.MaskedCreditCardNumber = result.MaskedPan;
