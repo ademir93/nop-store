@@ -61,6 +61,17 @@ public static class IntesaDefaults
     public const string LandingPath = "Plugins/Intesa/Landing";
 
     /// <summary>
+    /// Gets the post-payment receipt route name (session-independent, keyed by the order GUID;
+    /// the landing interstitial forwards here)
+    /// </summary>
+    public const string ReceiptRouteName = "Plugin.Payments.Intesa.Receipt";
+
+    /// <summary>
+    /// Gets the relative path of the post-payment receipt action (appended to the store location)
+    /// </summary>
+    public const string ReceiptPath = "Plugins/Intesa/Receipt";
+
+    /// <summary>
     /// Gets the generic attribute key prefix for a single redirect attempt: each attempt is stored
     /// under its own key ("Payments.Intesa.Attempt.{rnd}", value "{amount}:{currency}") so that
     /// concurrent redirects never contend on a shared list (no read-modify-write, no lost update)
@@ -115,6 +126,7 @@ public static class IntesaDefaults
         public const string MdStatus = "mdStatus";
         public const string MdErrorMsg = "mdErrorMsg";
         public const string CardBrand = "EXTRA.CARDBRAND";
+        public const string TrxDate = "EXTRA.TRXDATE"; //the bank's transaction timestamp
         public const string HashParams = "HASHPARAMS";
         public const string HashParamsVal = "HASHPARAMSVAL";
         public const string ResponseHash = "HASH";

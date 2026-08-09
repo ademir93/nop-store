@@ -58,6 +58,11 @@ public class IntesaCallbackResult
     public string HostRefNum { get; set; }
 
     /// <summary>
+    /// Gets or sets the gateway transaction date (EXTRA.TRXDATE)
+    /// </summary>
+    public string TrxDate { get; set; }
+
+    /// <summary>
     /// Gets or sets the error message (when declined/error)
     /// </summary>
     public string ErrMsg { get; set; }

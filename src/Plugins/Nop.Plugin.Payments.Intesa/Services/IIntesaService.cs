@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Http;
 using Nop.Core.Domain.Orders;
+using Nop.Plugin.Payments.Intesa.Domain;
 using Nop.Plugin.Payments.Intesa.Models;
 
 namespace Nop.Plugin.Payments.Intesa.Services;
@@ -32,4 +33,14 @@ public interface IIntesaService
     /// The task result contains the parsed callback outcome
     /// </returns>
     Task<IntesaCallbackResult> ProcessCallbackAsync(IFormCollection form);
+
+    /// <summary>
+    /// Gets the most recent transaction row recorded for an order (null when the order has none)
+    /// </summary>
+    /// <param name="orderId">The order identifier</param>
+    /// <returns>
+    /// A task that represents the asynchronous operation
+    /// The task result contains the latest transaction or null
+    /// </returns>
+    Task<IntesaTransaction> GetLatestTransactionAsync(int orderId);
 }

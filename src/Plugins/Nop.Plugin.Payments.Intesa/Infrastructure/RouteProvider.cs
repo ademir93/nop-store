@@ -40,6 +40,11 @@ public class RouteProvider : IRouteProvider
         endpointRouteBuilder.MapControllerRoute(name: IntesaDefaults.LandingRouteName,
             pattern: IntesaDefaults.LandingPath,
             defaults: new { controller = "IntesaGateway", action = "Landing" });
+
+        //post-payment receipt page the landing interstitial forwards to (see IntesaGatewayController.Receipt)
+        endpointRouteBuilder.MapControllerRoute(name: IntesaDefaults.ReceiptRouteName,
+            pattern: IntesaDefaults.ReceiptPath,
+            defaults: new { controller = "IntesaGateway", action = "Receipt" });
     }
 
     /// <summary>
