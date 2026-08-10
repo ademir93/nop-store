@@ -1,0 +1,81 @@
+﻿@model FooterModel
+
+@using System.Collections.Generic
+@using System.Linq
+@using Nop.Core
+@using Nop.Core.Domain.Menus
+@using Nop.Core.Domain.Tax
+@using Nop.Services.Configuration
+@using Nop.Web.Models.Menus
+
+@inject IStoreContext storeContext
+@inject IWorkContext workContext
+@inject ISettingService settingService
+@inject IThemeContext themeContext
+
+@{
+    var storeId = (await storeContext.GetCurrentStoreAsync()).Id;
+    var removeCopyright = await settingService.GetSettingByKeyAsync("voyagethemesettings.removecopyright", false, storeId, true);
+    var removeDesignedBy = await settingService.GetSettingByKeyAsync("voyagethemesettings.removedesignedby", false, storeId, true);
+}
+
+<div class="footer">
+    <div class="footer-upper">
+        @await Component.InvokeAsync(typeof(NewsLetterBoxViewComponent))
+    </div>
+    <div class="footer-middle">
+        <div class="footer-blocks">
+            @await Component.InvokeAsync(typeof(FooterMenuViewComponent))
+            <div class="footer-block">
+                <div class="title">
+                    <strong>@T("SevenSpikes.Themes.Voyage.Footer.Offers")</strong>
+                </div>
+                <ul class="list">
+                    <li><a href="@Url.RouteUrl(NopRouteNames.General.NEW_PRODUCTS)">@T("Products.NewProducts")</a></li>
+                    <li><a href="@Url.RouteUrl(NopRouteNames.General.RECENTLY_VIEWED_PRODUCTS)">@T("Products.RecentlyViewedProducts")</a></li>
+                    <li><a href="@Url.RouteUrl(NopRouteNames.General.COMPARE_PRODUCTS)">@T("Products.Compare.List")</a></li>
+                    <li><a href="@Url.RouteUrl(NopRouteNames.General.SEARCH)">@T("Search")</a></li>
+                </ul>
+            </div>
+        </div>
+        @await Component.InvokeAsync(typeof(SocialButtonsViewComponent))
+    </div>
+    <div class="footer-lower">
+        <div class="footer-texts">
+            @if (!removeCopyright || !removeDesignedBy)
+            {
+                <div class="footer-text credits">
+                    @if (!removeCopyright)
+                    {
+                        <div class="txt footer-powered-by">
+                            @*Would you like to remove the "Powered by nopCommerce" link in the bottom of the footer?
+                                Please find more info at https://www.nopcommerce.com/nopcommerce-copyright-removal-key*@
+                            Powered by <a href="@(OfficialSite.Main)" target="_blank" @(Model.IsHomePage ? string.Empty : "rel=nofollow")>nopCommerce</a>
+                        </div>
+                    }
+                    @if (!removeDesignedBy)
+                    {
+                        <div class="txt footer-designed-by">
+                            Designed by <a href="https://www.nop-templates.com/" target="_blank">Nop-Templates.com</a>
+                        </div>
+                    }
+                </div>
+            }
+            <div class="footer-text payment">
+                <img class="img footer-accepted-pay" src="@Url.Content($"~/Themes/{await themeContext.GetWorkingThemeNameAsync()}/Content/img/payment-sprite.png")" alt="" title="">
+                @if (Model.DisplayTaxShippingInfoFooter)
+                {
+                    var inclTax = await workContext.GetTaxDisplayTypeAsync() == TaxDisplayType.IncludingTax;
+                    <div class="txt footer-tax-shipping">
+                        @T(inclTax ? "Footer.TaxShipping.InclTax" : "Footer.TaxShipping.ExclTax", await NopUrl.RouteTopicUrlAsync("shippinginfo"))
+                    </div>
+                }
+            </div>
+            <div class="footer-text copyright">
+                <span class="txt footer-disclaimer">@T("Content.CopyrightNotice", DateTime.Now.Year, Model.StoreName)</span>
+            </div>
+        </div>
+        @await Component.InvokeAsync(typeof(StoreThemeSelectorViewComponent))
+    </div>
+    @await Component.InvokeAsync(typeof(WidgetViewComponent), new { widgetZone = PublicWidgetZones.Footer, additionalData = Model })
+</div>

@@ -186,6 +186,10 @@ src/Presentation/Nop.Web/Plugins/*
 !src/Presentation/Nop.Web/Plugins/Uploaded
 src/Presentation/Nop.Web/Plugins/Uploaded/*
 !src/Presentation/Nop.Web/Plugins/Uploaded/placeholder.txt
+# Third-party (Seven Spikes) plugins ship pre-compiled — no csproj can rebuild them,
+# so the binaries are tracked here at their runtime path.
+!src/Presentation/Nop.Web/Plugins/SevenSpikes.*/
+!src/Presentation/Nop.Web/Plugins/SEVENSPIKES-README.md
 src/Presentation/Nop.Web/wwwroot/.well-known/*
 !src/Presentation/Nop.Web/wwwroot/.well-known/Index.htm
 src/Presentation/Nop.Web/wwwroot/bundles/*
