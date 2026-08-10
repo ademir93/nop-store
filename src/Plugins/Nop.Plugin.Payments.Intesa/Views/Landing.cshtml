@@ -1,0 +1,24 @@
+@model string
+@{
+    Layout = null;
+}
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    @* meta refresh is used deliberately instead of an inline <script>: nopCommerce's
+       NopScriptTagHelper (registered via @@addTagHelper *, Nop.Web.Framework) intercepts every
+       <script> element, collects it for later emission by the layout, and suppresses the inline
+       output — but this view has Layout = null, so nothing ever emits the collected script and
+       it is silently dropped. The meta refresh is a document-initiated, same-site top-level
+       navigation, so the customer cookie is still sent (unlike the redirect chain off the bank's
+       cross-site POST). The visible link below guarantees the customer can always proceed. *@
+    <meta http-equiv="refresh" content="0;url=@Model" />
+    <title>@T("Plugins.Payments.Intesa.Landing.Title")</title>
+</head>
+<body>
+    <p>@T("Plugins.Payments.Intesa.Landing.Text")</p>
+    <a href="@Model">@T("Plugins.Payments.Intesa.Landing.Continue")</a>
+</body>
+</html>

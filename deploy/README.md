@@ -20,8 +20,9 @@ own database. All containers talk over the `nopnet` docker network.
    - ensures the `nopnet` network and the shared SQL Server are up,
    - rebuilds the app image from the repo `Dockerfile`,
    - recreates the environment's container on its port,
-   - keeps `App_Data`, `Plugins` and uploaded images in named volumes so data
-     and install state survive every redeploy.
+   - keeps `App_Data` and uploaded images in named volumes so data and install
+     state survive every redeploy (plugins are baked into the image at build
+     time, so they are replaced on every redeploy).
 
 ---
 
@@ -89,6 +90,46 @@ In the wizard's database step use:
 
 The connection string is saved into that environment's `App_Data` volume, so you
 never repeat this — future merges just rebuild and restart the container.
+
+### 5. HTTPS
+
+The containers only ever speak plain HTTP (`ASPNETCORE_URLS=http://+:80`, published
+on 5501/5502). TLS is terminated by the reverse proxy in front of them, which must
+forward `X-Forwarded-Proto` and `X-Forwarded-For`.
+
+Two things have to line up, or the app 301-redirects in a loop:
+
+1. **App must trust the proxy headers.** Set in `docker-compose.app.yml`
+   (`HostingConfig__UseProxy: "true"` + friends). Env vars are applied *after*
+   `App_Data/appsettings.json` in `Program.cs`, so these win and are re-applied on
+   every deploy — no hand-editing files inside the container.
+2. **The store row must be marked SSL-enabled.** Per environment, in that
+   environment's database:
+
+   ```sql
+   UPDATE [Store] SET SslEnabled = 1, [Url] = 'https://your-domain/' WHERE [Name] = 'CSB Jeans';
+   ```
+
+   `Url` matters because background work with no HTTP request (emails, sitemaps,
+   scheduled tasks) builds links from it. Restart the container afterwards —
+   stores are cached in memory for 60 minutes and a raw `UPDATE` fires no
+   invalidation event:
+
+   ```bash
+   docker restart nop-prod
+   ```
+
+   The supported alternative is **Admin → Configuration → Stores → the store →
+   "Use SSL"**, which writes the same column *and* clears the cache.
+
+> Do step 1 before step 2. `HttpsRequirementAttribute` issues **permanent (301)**
+> redirects in Production, so if the app can't see `https` it will pin an
+> unreachable redirect in visitors' browser caches.
+
+Because `KnownProxies`/`KnownNetworks` are empty, forwarded headers are accepted
+from **any** source. That is only safe while nothing but the proxy can reach the
+app port — bind the published ports to loopback (`127.0.0.1:5501:80`) or firewall
+them off, otherwise anyone hitting the host directly can spoof `X-Forwarded-Proto`.
 
 ---
 

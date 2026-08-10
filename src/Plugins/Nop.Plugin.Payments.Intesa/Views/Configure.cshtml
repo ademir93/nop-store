@@ -1,0 +1,160 @@
+@model ConfigurationModel
+@{
+    Layout = "_ConfigurePlugin";
+}
+@using Nop.Plugin.Payments.Intesa.Models
+
+@await Component.InvokeAsync(typeof(StoreScopeConfigurationViewComponent))
+<form asp-controller="PaymentIntesa" asp-action="Configure" method="post">
+    <div class="cards-group">
+        <div class="card card-default">
+            <div class="card-body">
+                <div class="form-group row">
+                    <div class="col-md-3">
+                        <nop-override-store-checkbox asp-for="ClientId_OverrideForStore" asp-input="ClientId" asp-store-scope="@Model.ActiveStoreScopeConfiguration" />
+                        <nop-label asp-for="ClientId" />
+                    </div>
+                    <div class="col-md-9">
+                        <nop-editor asp-for="ClientId" />
+                        <span asp-validation-for="ClientId"></span>
+                    </div>
+                </div>
+                <div class="form-group row">
+                    <div class="col-md-3">
+                        <nop-override-store-checkbox asp-for="StoreKey_OverrideForStore" asp-input="StoreKey" asp-store-scope="@Model.ActiveStoreScopeConfiguration" />
+                        <nop-label asp-for="StoreKey" />
+                    </div>
+                    <div class="col-md-9">
+                        <nop-editor asp-for="StoreKey" />
+                        <span asp-validation-for="StoreKey"></span>
+                    </div>
+                </div>
+                <div class="form-group row">
+                    <div class="col-md-3">
+                        <nop-override-store-checkbox asp-for="GatewayUrl_OverrideForStore" asp-input="GatewayUrl" asp-store-scope="@Model.ActiveStoreScopeConfiguration" />
+                        <nop-label asp-for="GatewayUrl" />
+                    </div>
+                    <div class="col-md-9">
+                        <nop-editor asp-for="GatewayUrl" />
+                        <span asp-validation-for="GatewayUrl"></span>
+                    </div>
+                </div>
+                <div class="form-group row">
+                    <div class="col-md-3">
+                        <nop-override-store-checkbox asp-for="TransactionType_OverrideForStore" asp-input="TransactionType" asp-store-scope="@Model.ActiveStoreScopeConfiguration" />
+                        <nop-label asp-for="TransactionType" />
+                    </div>
+                    <div class="col-md-9">
+                        <nop-select asp-for="TransactionType" asp-items="Model.TransactionTypeValues" />
+                        <span asp-validation-for="TransactionType"></span>
+                    </div>
+                </div>
+                <div class="form-group row">
+                    <div class="col-md-3">
+                        <nop-override-store-checkbox asp-for="HashAlgorithm_OverrideForStore" asp-input="HashAlgorithm" asp-store-scope="@Model.ActiveStoreScopeConfiguration" />
+                        <nop-label asp-for="HashAlgorithm" />
+                    </div>
+                    <div class="col-md-9">
+                        <nop-select asp-for="HashAlgorithm" asp-items="Model.HashAlgorithmValues" />
+                        <span asp-validation-for="HashAlgorithm"></span>
+                    </div>
+                </div>
+                <div class="form-group row">
+                    <div class="col-md-3">
+                        <nop-override-store-checkbox asp-for="Language_OverrideForStore" asp-input="Language" asp-store-scope="@Model.ActiveStoreScopeConfiguration" />
+                        <nop-label asp-for="Language" />
+                    </div>
+                    <div class="col-md-9">
+                        <nop-editor asp-for="Language" />
+                        <span asp-validation-for="Language"></span>
+                    </div>
+                </div>
+                <div class="form-group row">
+                    <div class="col-md-3">
+                        <nop-override-store-checkbox asp-for="StoreType_OverrideForStore" asp-input="StoreType" asp-store-scope="@Model.ActiveStoreScopeConfiguration" />
+                        <nop-label asp-for="StoreType" />
+                    </div>
+                    <div class="col-md-9">
+                        <nop-editor asp-for="StoreType" />
+                        <span asp-validation-for="StoreType"></span>
+                    </div>
+                </div>
+                <div class="form-group row">
+                    <div class="col-md-3">
+                        <nop-override-store-checkbox asp-for="CurrencyCode_OverrideForStore" asp-input="CurrencyCode" asp-store-scope="@Model.ActiveStoreScopeConfiguration" />
+                        <nop-label asp-for="CurrencyCode" />
+                    </div>
+                    <div class="col-md-9">
+                        <nop-editor asp-for="CurrencyCode" />
+                        <span asp-validation-for="CurrencyCode"></span>
+                    </div>
+                </div>
+                <div class="form-group row">
+                    <div class="col-md-3">
+                        <nop-override-store-checkbox asp-for="RefreshTime_OverrideForStore" asp-input="RefreshTime" asp-store-scope="@Model.ActiveStoreScopeConfiguration" />
+                        <nop-label asp-for="RefreshTime" />
+                    </div>
+                    <div class="col-md-9">
+                        <nop-editor asp-for="RefreshTime" />
+                        <span asp-validation-for="RefreshTime"></span>
+                    </div>
+                </div>
+                <div class="form-group row">
+                    <div class="col-md-3">
+                        <nop-override-store-checkbox asp-for="Instalment_OverrideForStore" asp-input="Instalment" asp-store-scope="@Model.ActiveStoreScopeConfiguration" />
+                        <nop-label asp-for="Instalment" />
+                    </div>
+                    <div class="col-md-9">
+                        <nop-editor asp-for="Instalment" />
+                        <span asp-validation-for="Instalment"></span>
+                    </div>
+                </div>
+                <div class="form-group row">
+                    <div class="col-md-3">
+                        <nop-override-store-checkbox asp-for="ShopUrl_OverrideForStore" asp-input="ShopUrl" asp-store-scope="@Model.ActiveStoreScopeConfiguration" />
+                        <nop-label asp-for="ShopUrl" />
+                    </div>
+                    <div class="col-md-9">
+                        <nop-editor asp-for="ShopUrl" />
+                        <span asp-validation-for="ShopUrl"></span>
+                    </div>
+                </div>
+                <div class="form-group row">
+                    <div class="col-md-3">
+                        <nop-override-store-checkbox asp-for="PassBillingInfo_OverrideForStore" asp-input="PassBillingInfo" asp-store-scope="@Model.ActiveStoreScopeConfiguration" />
+                        <nop-label asp-for="PassBillingInfo" />
+                    </div>
+                    <div class="col-md-9">
+                        <nop-editor asp-for="PassBillingInfo" />
+                        <span asp-validation-for="PassBillingInfo"></span>
+                    </div>
+                </div>
+                <div class="form-group row">
+                    <div class="col-md-3">
+                        <nop-override-store-checkbox asp-for="AdditionalFee_OverrideForStore" asp-input="AdditionalFee" asp-store-scope="@Model.ActiveStoreScopeConfiguration" />
+                        <nop-label asp-for="AdditionalFee" />
+                    </div>
+                    <div class="col-md-9">
+                        <nop-editor asp-for="AdditionalFee" />
+                        <span asp-validation-for="AdditionalFee"></span>
+                    </div>
+                </div>
+                <div class="form-group row">
+                    <div class="col-md-3">
+                        <nop-override-store-checkbox asp-for="AdditionalFeePercentage_OverrideForStore" asp-input="AdditionalFeePercentage" asp-store-scope="@Model.ActiveStoreScopeConfiguration" />
+                        <nop-label asp-for="AdditionalFeePercentage" />
+                    </div>
+                    <div class="col-md-9">
+                        <nop-editor asp-for="AdditionalFeePercentage" />
+                        <span asp-validation-for="AdditionalFeePercentage"></span>
+                    </div>
+                </div>
+                <div class="form-group row">
+                    <div class="col-md-9 offset-md-3">
+                        <button type="submit" name="save" class="btn btn-primary">@T("Admin.Common.Save")</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</form>

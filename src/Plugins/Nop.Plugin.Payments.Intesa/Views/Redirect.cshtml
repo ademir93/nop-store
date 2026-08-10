@@ -1,0 +1,23 @@
+@model IDictionary<string, string>
+@{
+    Layout = null;
+}
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8" />
+    <title>@T("Plugins.Payments.Intesa.Redirect.Title")</title>
+</head>
+<body onload="document.forms['intesaPayment'].submit()">
+    @* the gateway URL travels only as the form action; the store key is never rendered *@
+    <form name="intesaPayment" method="post" action="@ViewData["GatewayUrl"]" accept-charset="utf-8">
+        @foreach (var parameter in Model)
+        {
+            <input type="hidden" name="@parameter.Key" value="@parameter.Value" />
+        }
+        <noscript>
+            <button type="submit">@T("Plugins.Payments.Intesa.Redirect.Continue")</button>
+        </noscript>
+    </form>
+</body>
+</html>
