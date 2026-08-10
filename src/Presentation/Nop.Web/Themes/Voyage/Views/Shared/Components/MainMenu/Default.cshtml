@@ -1,0 +1,85 @@
+﻿@model MenuModel
+
+@using Nop.Core.Domain.Menus;
+@using Nop.Web.Models.Menus
+
+<script src="~/js/public.menu.js" asp-location="Footer"></script>
+<script asp-location="Footer">
+    mainMenu.init('.menu-container .menu__toggle, .menu-container .menu__item-toggle', 'menu-dropdown--active');
+</script>
+<ul class="top-menu menu-dropdown">
+
+    @foreach (var menuItem in Model.Items)
+    {
+        @if (menuItem.ChildrenItems.Any())
+        {
+            @switch (menuItem.Template)
+            {
+                case MenuItemTemplate.Grid:
+                    @await Html.PartialAsync("_MenuItem.Grid.cshtml", menuItem)
+                    break;
+                default:
+                    @await Html.PartialAsync("_MenuItem.List.cshtml", menuItem)
+                    break;
+            }
+        }
+        else
+        {
+            <li>
+                @await Html.PartialAsync("_MenuItem.cshtml", menuItem)
+            </li>
+        }
+    }
+</ul>
+
+<script asp-location="Footer">
+        document.addEventListener('DOMContentLoaded', () => {
+
+        const isDesktop = window.matchMedia('(min-width:1280px)').matches;
+
+        /* ================= DESKTOP ================= */
+        if (isDesktop) {
+            document.querySelectorAll('.with-subcategories').forEach(link => {
+
+                const item = link.closest('.menu__item');
+                const submenu = item?.querySelector(':scope > .menu__grid-view.sublist-wrap');
+                if (!submenu) return;
+
+                link.onmouseenter = () => submenu.classList.add('active');
+                item.onmouseleave = () => submenu.classList.remove('active');
+            });
+            return;
+        }
+
+        /* ================= MOBILE ================= */
+        document.addEventListener('click', e => {
+
+            const plus = e.target.closest('.plus-button');
+            const back = e.target.closest('.back-button');
+            if (!plus && !back) return;
+
+            e.preventDefault();
+            e.stopPropagation();
+
+            if (plus) {
+                const item = plus.parentElement;
+                const submenu = item.querySelector(':scope > .sublist-wrap, :scope > .menu__grid-view');
+                submenu?.classList.add('active');
+                plus.classList.add('close');
+            }
+
+            if (back) {
+                const submenu = back.closest('.sublist-wrap, .menu__grid-view');
+                submenu?.classList.remove('active');
+                submenu?.parentElement
+                    .querySelector(':scope > .plus-button')
+                    ?.classList.remove('close');
+            }
+        });
+
+    });
+
+
+
+</script>
+
