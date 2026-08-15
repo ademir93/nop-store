@@ -1,5 +1,3 @@
-using Nop.Plugin.Shipping.Dexpress.Domain;
-
 namespace Nop.Plugin.Shipping.Dexpress.Models;
 
 /// <summary>
@@ -11,7 +9,7 @@ public class DexpressShipmentButtonsModel
 {
     public DexpressShipmentButtonsModel()
     {
-        Events = new List<DexpressNotifyEvent>();
+        Events = new List<DexpressNotifyEventModel>();
     }
 
     /// <summary>Local shipment id (used to route the Print label action).</summary>
@@ -21,5 +19,5 @@ public class DexpressShipmentButtonsModel
     public string TrackingNumber { get; set; }
 
     /// <summary>D Express notify events matched to this shipment's order.</summary>
-    public IList<DexpressNotifyEvent> Events { get; set; }
+    public IList<DexpressNotifyEventModel> Events { get; set; }
 }
