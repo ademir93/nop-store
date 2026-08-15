@@ -23,6 +23,32 @@ public class IntesaPaymentProcessor : BasePlugin, IPaymentMethod, IWidgetPlugin
 {
     #region Fields
 
+    //%Order.OrderNumber% resolves to the order's CustomOrderNumber - the number the customer sees
+    protected static readonly string DefaultTemplateSubject = "%Store.Name%. Payment update for order #%Order.OrderNumber%";
+
+    //default body of the customer notification. Deliberately mirrors the core "OrderPlaced.CustomerNotification"
+    //template (Nop.Services.Installation.InstallRequiredData) line-for-line - header, order number/details
+    //link/date, billing address, conditional shipping address, %Order.Product(s)% - so the payment email reads
+    //like the store's other order emails. Additions: payment status in the intro sentence, "Payment Method"
+    //line and a "Payment Information" section rendering the %Intesa.TransactionTable% token
+    protected static readonly string DefaultTemplateBody =
+        $"<p>{Environment.NewLine}<a href=\"%Store.URL%\">%Store.Name%</a>{Environment.NewLine}<br />{Environment.NewLine}<br />{Environment.NewLine}Hello %Order.CustomerFullName%,{Environment.NewLine}<br />{Environment.NewLine}Thanks for buying from <a href=\"%Store.URL%\">%Store.Name%</a>. The status of your payment is: <strong>%Intesa.StatusName%</strong>. Below is the summary of the order.{Environment.NewLine}<br />{Environment.NewLine}<br />{Environment.NewLine}Order Number: %Order.OrderNumber%{Environment.NewLine}<br />{Environment.NewLine}Order Details: <a target=\"_blank\" href=\"%Order.OrderURLForCustomer%\">%Order.OrderURLForCustomer%</a>{Environment.NewLine}<br />{Environment.NewLine}Date Ordered: %Order.CreatedOn%{Environment.NewLine}<br />{Environment.NewLine}Payment Method: %Order.PaymentMethod%{Environment.NewLine}<br />{Environment.NewLine}<br />{Environment.NewLine}<br />{Environment.NewLine}<br />{Environment.NewLine}Payment Information{Environment.NewLine}<br />{Environment.NewLine}%Intesa.TransactionTable%{Environment.NewLine}<br />{Environment.NewLine}<br />{Environment.NewLine}<br />{Environment.NewLine}<br />{Environment.NewLine}Billing Address{Environment.NewLine}<br />{Environment.NewLine}%Order.BillingFirstName% %Order.BillingLastName%{Environment.NewLine}<br />{Environment.NewLine}%Order.BillingAddress1%{Environment.NewLine}<br />{Environment.NewLine}%Order.BillingAddress2%{Environment.NewLine}<br />{Environment.NewLine}%Order.BillingCity% %Order.BillingZipPostalCode%{Environment.NewLine}<br />{Environment.NewLine}%Order.BillingStateProvince% %Order.BillingCountry%{Environment.NewLine}<br />{Environment.NewLine}<br />{Environment.NewLine}<br />{Environment.NewLine}<br />{Environment.NewLine}%if (%Order.Shippable%) Shipping Address{Environment.NewLine}<br />{Environment.NewLine}%Order.ShippingFirstName% %Order.ShippingLastName%{Environment.NewLine}<br />{Environment.NewLine}%Order.ShippingAddress1%{Environment.NewLine}<br />{Environment.NewLine}%Order.ShippingAddress2%{Environment.NewLine}<br />{Environment.NewLine}%Order.ShippingCity% %Order.ShippingZipPostalCode%{Environment.NewLine}<br />{Environment.NewLine}%Order.ShippingStateProvince% %Order.ShippingCountry%{Environment.NewLine}<br />{Environment.NewLine}<br />{Environment.NewLine}Shipping Method: %Order.ShippingMethod%{Environment.NewLine}<br />{Environment.NewLine}<br />{Environment.NewLine} endif% %Order.Product(s)%{Environment.NewLine}</p>{Environment.NewLine}";
+
+    //body seeded by plugin versions <= 1.02. Kept only so AddMessageTemplateAsync can recognise an
+    //untouched legacy template and migrate it to DefaultTemplateBody; do not change this string
+    protected static readonly string LegacyTemplateBody =
+        "<p><a href=\"%Store.URL%\">%Store.Name%</a><br /><br />" +
+        "Hello %Order.CustomerFullName%,<br /><br />" +
+        "The status of your payment is: <strong>%Intesa.StatusName%</strong><br /><br />" +
+        "Order Number: %Order.OrderNumber%<br /><br />" +
+        "%Intesa.TransactionTable%<br /><br />" +
+        "Billing address:<br />" +
+        "%Order.CustomerFullName%<br />" +
+        "%Order.BillingAddress1%<br />" +
+        "%Order.BillingCity% %Order.BillingZipPostalCode%<br />" +
+        "%Order.BillingCountry%<br /><br />" +
+        "Thank you,<br />%Store.Name%</p>";
+
     protected readonly EmailAccountSettings _emailAccountSettings;
     protected readonly IEmailAccountService _emailAccountService;
     protected readonly IHttpContextAccessor _httpContextAccessor;
@@ -387,18 +413,34 @@ public class IntesaPaymentProcessor : BasePlugin, IPaymentMethod, IWidgetPlugin
     }
 
     /// <summary>
-    /// Seeds the "transaction status changed" customer message template. Idempotent guard-then-insert:
-    /// once the template exists it is never touched again, so a merchant's edits (wording, activation
-    /// state, email account) survive plugin updates. Called from BOTH install and update so stores
-    /// that already had the plugin pick the template up on a version bump.
+    /// Seeds (or migrates) the "transaction status changed" customer message template. Called from BOTH
+    /// install and update so stores that already had the plugin pick the template up on a version bump.
+    /// The body is intentionally modelled on the core "OrderPlaced.CustomerNotification" template
+    /// (see Nop.Services.Installation.InstallRequiredData) - same header, order number/details link/date,
+    /// billing address, conditional shipping address and the %Order.Product(s)% table - with the payment
+    /// status in the intro line and a "Payment Information" section (%Intesa.TransactionTable%) added.
     /// </summary>
     /// <returns>A task that represents the asynchronous operation</returns>
     protected virtual async Task AddMessageTemplateAsync()
     {
-        //only inserted when absent so an owner's edits are never overwritten
         var existingTemplates = await _messageTemplateService.GetMessageTemplatesByNameAsync(IntesaDefaults.TransactionStatusChangedCustomerNotification);
         if (existingTemplates?.Any() ?? false)
+        {
+            //migration: templates seeded by earlier plugin versions carry the short legacy body. If the
+            //merchant never edited it (body still byte-equal to the legacy default) it is upgraded to the
+            //current default; any customized template is left untouched so an owner's edits survive updates
+            foreach (var existingTemplate in existingTemplates)
+            {
+                if (!string.Equals(existingTemplate.Body, LegacyTemplateBody, StringComparison.Ordinal))
+                    continue;
+
+                existingTemplate.Subject = DefaultTemplateSubject;
+                existingTemplate.Body = DefaultTemplateBody;
+                await _messageTemplateService.UpdateMessageTemplateAsync(existingTemplate);
+            }
+
             return;
+        }
 
         var emailAccount = await _emailAccountService.GetEmailAccountByIdAsync(_emailAccountSettings.DefaultEmailAccountId)
             ?? (await _emailAccountService.GetAllEmailAccountsAsync()).FirstOrDefault()
@@ -407,19 +449,8 @@ public class IntesaPaymentProcessor : BasePlugin, IPaymentMethod, IWidgetPlugin
         await _messageTemplateService.InsertMessageTemplateAsync(new MessageTemplate
         {
             Name = IntesaDefaults.TransactionStatusChangedCustomerNotification,
-            //%Order.OrderNumber% resolves to the order's CustomOrderNumber - the number the customer sees
-            Subject = "%Store.Name%. Payment update for order #%Order.OrderNumber%",
-            Body = "<p><a href=\"%Store.URL%\">%Store.Name%</a><br /><br />" +
-                "Hello %Order.CustomerFullName%,<br /><br />" +
-                "The status of your payment is: <strong>%Intesa.StatusName%</strong><br /><br />" +
-                "Order Number: %Order.OrderNumber%<br /><br />" +
-                "%Intesa.TransactionTable%<br /><br />" +
-                "Billing address:<br />" +
-                "%Order.CustomerFullName%<br />" +
-                "%Order.BillingAddress1%<br />" +
-                "%Order.BillingCity% %Order.BillingZipPostalCode%<br />" +
-                "%Order.BillingCountry%<br /><br />" +
-                "Thank you,<br />%Store.Name%</p>",
+            Subject = DefaultTemplateSubject,
+            Body = DefaultTemplateBody,
             IsActive = true,
             EmailAccountId = emailAccount.Id
         });
@@ -462,8 +493,9 @@ public class IntesaPaymentProcessor : BasePlugin, IPaymentMethod, IWidgetPlugin
 
     /// <summary>
     /// Runs on the plugin-update path (triggered by a plugin.json version bump). Registers the
-    /// locale resources and the message template added after the initial install, so stores that
-    /// already had the plugin pick them up; both steps are idempotent.
+    /// locale resources and seeds/migrates the message template, so stores that already had the
+    /// plugin pick them up; both steps are idempotent (an unmodified legacy template body is
+    /// upgraded to the current default, a customized one is left alone).
     /// </summary>
     /// <param name="currentVersion">Current version of plugin</param>
     /// <param name="targetVersion">New version of plugin</param>
