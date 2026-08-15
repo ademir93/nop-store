@@ -1,0 +1,220 @@
+@model DexpressAddressFieldsModel
+@using Nop.Plugin.Shipping.Dexpress
+@{
+    //this widget can render more than once on a single page (one-page checkout renders the
+    //address form for billing AND shipping), so every element id must be unique per instance.
+    //The surrounding partial's HtmlFieldPrefix ("Address", "BillingNewAddress",
+    //"ShippingNewAddress", ...) flows into this view, prefixes every asp-for name/id below and
+    //doubles as the per-instance suffix; a GUID covers the (theoretical) no-prefix case
+    var fieldPrefix = ViewData.TemplateInfo.HtmlFieldPrefix;
+    var instanceSuffix = string.IsNullOrEmpty(fieldPrefix)
+        ? Guid.NewGuid().ToString("N")
+        : fieldPrefix.Replace('.', '-').Replace('[', '-').Replace(']', '-');
+    var containerId = $"dexpress-address-fields-{instanceSuffix}";
+}
+<div class="dexpress-address-fields" id="@containerId" data-address1-label="@T("Plugins.Shipping.Dex.Address.Number")">
+    @*
+        Dexpress ships only within Serbia, so Country/StateProvince are fixed. The values are
+        posted through these hidden inputs whose names inherit the surrounding form's
+        HtmlFieldPrefix ("Address.CountryId" in My Account, "BillingNewAddress.CountryId" /
+        "ShippingNewAddress.CountryId" at checkout) - never a hardcoded prefix. The core selects
+        of the SAME form are disabled by the script below (a disabled control never posts, so the
+        shared name cannot double-post as "198,198") and their rows hidden.
+    *@
+    <input type="hidden" name="@Html.Name("CountryId")" value="@DexpressDefaults.SerbiaCountryId" />
+    <input type="hidden" name="@Html.Name("StateProvinceId")" value="@DexpressDefaults.SerbiaStateProvinceId" />
+    <div class="inputs">
+        <label asp-for="MunicipalityId" asp-postfix=":">@T("Plugins.Shipping.Dex.Address.Municipality")</label>
+        <select asp-for="MunicipalityId">
+            <option value="">@T("Plugins.Shipping.Dex.Address.SelectMunicipality")</option>
+            @foreach (var municipality in Model.Municipalities)
+            {
+                <option value="@municipality.MId" data-pttno="@municipality.PttNo">@municipality.Name</option>
+            }
+        </select>
+        <nop-required />
+        <span asp-validation-for="MunicipalityId"></span>
+    </div>
+
+    <div class="inputs">
+        <label asp-for="TownId" asp-postfix=":">@T("Plugins.Shipping.Dex.Address.Town")</label>
+        <select asp-for="TownId" disabled="@(Model.Towns.Count == 0)">
+            <option value="">@T("Plugins.Shipping.Dex.Address.SelectTown")</option>
+            @foreach (var town in Model.Towns)
+            {
+                <option value="@town.TId" data-pttno="@town.PttNo">@town.Name</option>
+            }
+        </select>
+        <nop-required />
+        <span id="@(containerId)-towns-loading-progress" style="display: none;" class="please-wait">@T("Common.Wait")</span>
+        <span asp-validation-for="TownId"></span>
+    </div>
+
+    <div class="inputs">
+        <label asp-for="StreetId" asp-postfix=":">@T("Plugins.Shipping.Dex.Address.Street")</label>
+        <select asp-for="StreetId" disabled="@(Model.Streets.Count == 0)">
+            <option value="">@T("Plugins.Shipping.Dex.Address.SelectStreet")</option>
+            @foreach (var street in Model.Streets)
+            {
+                <option value="@street.SId">@street.Name</option>
+            }
+        </select>
+        <nop-required />
+        <span id="@(containerId)-streets-loading-progress" style="display: none;" class="please-wait">@T("Common.Wait")</span>
+        <span asp-validation-for="StreetId"></span>
+    </div>
+
+    <script>
+        $(function () {
+            //everything is looked up through this instance's container so the handlers stay
+            //correct when the widget renders twice on one page (OPC billing + shipping)
+            var $container = $('#@containerId');
+            var $municipality = $container.find('#@Html.IdFor(model => model.MunicipalityId)');
+            var $towns = $container.find('#@Html.IdFor(model => model.TownId)');
+            var $streets = $container.find('#@Html.IdFor(model => model.StreetId)');
+            var $townsLoading = $container.find('#@(containerId)-towns-loading-progress');
+            var $streetsLoading = $container.find('#@(containerId)-streets-loading-progress');
+            //the core fields below belong to the surrounding address form, not to this widget - look
+            //them up inside the same form so the other instance's fields are never touched (OPC
+            //renders two address forms on one page)
+            function coreField(id) {
+                var $field = $container.closest('.edit-address').find('#' + id);
+                return $field.length ? $field : $('#' + id);
+            }
+            var $zipPostalCode = coreField('@Html.Id("ZipPostalCode")');
+            var $city = coreField('@Html.Id("City")');
+
+            //the cascade owns ZipPostalCode too (mirrored from the selected municipality's PttNo
+            //below), so lock the input with readonly - NOT disabled: a disabled input is never
+            //submitted, which would post an empty ZipPostalCode and trip the core
+            //ZipPostalCodeRequired validation. readonly still posts. The server-rendered value of
+            //an existing address is already correct, so it is never blanked on load
+            $zipPostalCode.prop('readonly', true);
+
+            //the cascade owns City (mirrored from the selected town) - hide (never remove) its
+            //core form row so the input still posts and core validation sees the mirrored value.
+            //Address2/FaxNumber are only hidden when the store does NOT require them:
+            //IAddressService.IsAddressValidAsync re-checks their requiredness at DISPLAY time, so
+            //an address saved with a required field left empty behind a hidden row would be
+            //excluded from the checkout address list forever
+            $city.closest('.inputs').hide();
+
+            //Country/StateProvince are fixed to Serbia via the hidden inputs rendered by this
+            //widget (same form, same name, prefix-derived), so the core selects are disabled -
+            //a disabled control is never submitted, which prevents the shared name from
+            //double-posting - and their rows hidden. Because the country select is disabled and
+            //its value never changes, core's public.countryselect.js (a change-handler only,
+            //nothing fires on load) never issues its state-loading AJAX
+            coreField('@Html.Id("CountryId")').prop('disabled', true).closest('.inputs').hide();
+            coreField('@Html.Id("StateProvinceId")').prop('disabled', true).closest('.inputs').hide();
+
+            //core renders the Address1 row; the Dexpress cascade repurposes that input as the
+            //house number, so swap its core label for the plugin's localized one (read from the
+            //container's data attribute, i.e. from the localizer - never hardcoded here)
+            var $address1Row = coreField('@Html.Id("Address1")').closest('.inputs');
+            $address1Row.find('label').first().text($container.data('address1-label'));
+
+            //the house number only makes sense once the street is picked, so relocate the core row
+            //to sit last, directly after this widget's Street dropdown. The element is MOVED, not
+            //rebuilt, so its name/id and the jQuery validation already bound to it survive intact
+            $address1Row.insertAfter($streets.closest('.inputs'));
+
+            @if (!Model.StreetAddress2Required)
+            {
+                <text>coreField('@Html.Id("Address2")').closest('.inputs').hide();</text>
+            }
+            @if (!Model.FaxRequired)
+            {
+                <text>coreField('@Html.Id("FaxNumber")').closest('.inputs').hide();</text>
+            }
+
+            //Municipality -> Town
+            $municipality.on('change', function () {
+                var selectedItem = $(this).val();
+
+                //reset and disable dependent dropdowns
+                $towns.html('<option value="">@T("Plugins.Shipping.Dex.Address.SelectTown")</option>');
+                $streets.html('<option value="">@T("Plugins.Shipping.Dex.Address.SelectStreet")</option>');
+                $streets.prop('disabled', true);
+
+                //the zip mirrors the MUNICIPALITY's PttNo (the "Grad" dropdown), not the town's,
+                //so the core AddressValidator (ZipPostalCode requiredness) naturally passes and
+                //ToEntity() already produces the mapped value
+                //a municipality whose PttNo the D Express feed omitted stores 0, which would otherwise
+                //show the customer a literal "0" - blank it and let the town handler below fill in
+                var pttNo = parseInt($(this).find('option:selected').attr('data-pttno'), 10);
+                $zipPostalCode.val(pttNo > 0 ? pttNo : '');
+                $city.val('');
+
+                if (selectedItem) {
+                    $townsLoading.show();
+                    $.ajax({
+                        cache: false,
+                        type: 'POST',
+                        url: '@Url.Action("GetTownsByMunicipalityId", "DexpressCustomer")',
+                        data: {
+                            'municipalityId': selectedItem
+                        },
+                        success: function (data) {
+                            $.each(data, function (id, option) {
+                                $towns.append($('<option></option>')
+                                    .val(option.id)
+                                    .html(option.name)
+                                    .attr('data-pttno', option.pttNo));
+                            });
+                            $towns.prop('disabled', false);
+                        },
+                        complete: function () {
+                            $townsLoading.hide();
+                        }
+                    });
+                } else {
+                    $towns.prop('disabled', true);
+                }
+            });
+
+            //Town -> Street
+            $towns.on('change', function () {
+                var selectedItem = $(this).val();
+
+                //keep the surrounding form's city field in sync with the selected town, so the
+                //core AddressValidator (City requiredness) naturally passes and ToEntity()
+                //already produces the mapped value
+                $city.val(selectedItem ? $(this).find('option:selected').text() : '');
+
+                //the zip is owned by the Municipality handler above; the town only stands in when
+                //the municipality carried no PttNo, mirroring the server-side fallback
+                if (selectedItem && !$zipPostalCode.val()) {
+                    var townPttNo = parseInt($(this).find('option:selected').attr('data-pttno'), 10);
+                    if (townPttNo > 0)
+                        $zipPostalCode.val(townPttNo);
+                }
+
+                $streets.html('<option value="">@T("Plugins.Shipping.Dex.Address.SelectStreet")</option>');
+
+                if (selectedItem) {
+                    $streetsLoading.show();
+                    $.ajax({
+                        cache: false,
+                        type: 'POST',
+                        url: '@Url.Action("GetStreetsByTownId", "DexpressCustomer")',
+                        data: {
+                            'townId': selectedItem
+                        },
+                        success: function (data) {
+                            $.each(data, function (id, option) {
+                                $streets.append($('<option></option>').val(option.id).html(option.name));
+                            });
+                            $streets.prop('disabled', false);
+                        },
+                        complete: function () {
+                            $streetsLoading.hide();
+                        }
+                    });
+                } else {
+                    $streets.prop('disabled', true);
+                }
+            });
+        });
+    </script>
+</div>

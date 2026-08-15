@@ -127,11 +127,20 @@ public class DexpressComputationMethod : BasePlugin, IShippingRateComputationMet
 
     public Task<IList<string>> GetWidgetZonesAsync()
     {
-        return Task.FromResult<IList<string>>(new List<string> { AdminWidgetZones.OrderShipmentDetailsButtons });
+        return Task.FromResult<IList<string>>(new List<string>
+        {
+            AdminWidgetZones.OrderShipmentDetailsButtons,
+            PublicWidgetZones.AddressBottom
+        });
     }
 
     public Type GetWidgetViewComponent(string widgetZone)
     {
+        //public address forms get the municipality/town/street cascade;
+        //the admin shipment-details zone keeps the notify-events table
+        if (widgetZone == PublicWidgetZones.AddressBottom)
+            return typeof(DexpressAddressFieldsViewComponent);
+
         return typeof(DexpressNotifyEventsViewComponent);
     }
 
@@ -233,8 +242,7 @@ public class DexpressComputationMethod : BasePlugin, IShippingRateComputationMet
             ["Plugins.Shipping.Dex.Address.SelectMunicipality"] = "Odaberi grad",
             ["Plugins.Shipping.Dex.Address.SelectTown"] = "Odaberi opštinu",
             ["Plugins.Shipping.Dex.Address.SelectStreet"] = "Odaberi ulicu",
-            ["Plugins.Shipping.Dex.Address.NumberofStreet"] = "Broj ulice",
-            ["Plugins.Shipping.Dex.Address.Number"] = "Broj",
+            ["Plugins.Shipping.Dex.Address.Number"] = "Street No:",
             ["Plugins.Shipping.Dex.Address.PhoneNumberInvalid"] = "Neispravan format broja telefona. Primer: 381641234567.",
             ["Plugins.Shipping.Dexpress.PrintLabel"] = "Print packaging slip",
         });
@@ -261,7 +269,13 @@ public class DexpressComputationMethod : BasePlugin, IShippingRateComputationMet
         {
             ["Plugins.Shipping.Dex.Fields.ShippingPrice"] = "Shipping price",
             ["Plugins.Shipping.Dex.Fields.ShippingPrice.Hint"] = "The flat shipping rate charged to the customer.",
+            //the Address1 row is repurposed by the address widget as the house-number field
+            ["Plugins.Shipping.Dex.Address.Number"] = "Street No:",
         });
+
+        //dropped with the old forked address partial - it only survives on stores installed before the
+        //widget rewrite, where it is an easy misedit for the near-identical Address.Number label
+        await _localizationService.DeleteLocaleResourceAsync("Plugins.Shipping.Dex.Address.NumberofStreet");
 
         await AddStatusNotificationDataAsync();
 

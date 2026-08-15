@@ -4,6 +4,7 @@ using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Microsoft.AspNetCore.Http;
 using Nop.Core;
 using Nop.Core.Domain.Catalog;
 using Nop.Core.Domain.Common;
@@ -12,18 +13,12 @@ using Nop.Core.Domain.Shipping;
 using Nop.Data;
 using Nop.Plugin.Shipping.Dexpress.Domain;
 using Nop.Plugin.Shipping.Dexpress.Dtos;
-using Nop.Plugin.Shipping.Dexpress.Models;
 using Nop.Services.Common;
 using Nop.Services.Customers;
-using Nop.Services.Directory;
 using Nop.Services.Logging;
 using Nop.Services.Orders;
 using Nop.Services.Shipping;
-using Nop.Services.Stores;
-using Nop.Web.Models.Common;
-using Nop.Web.Models.Customer;
 using NUglify.Helpers;
-using Nop.Web.Factories;
 
 namespace Nop.Plugin.Shipping.Dexpress.Services;
 
@@ -40,15 +35,11 @@ public class DexpressService : IDexpressService
     private readonly IRepository<DexAddress> _dexAddressRepository;
     private readonly IRepository<DexpressApiLog> _apiLogRepository;
     private readonly IRepository<DexpressNotifyEvent> _notifyEventRepository;
-    private readonly IWorkContext _workContext;
     private readonly ICustomerService _customerService;
-    private readonly IStoreMappingService _storeMappingService;
-    private readonly ICountryService _countryService;
-    private readonly IAddressModelFactory _addressModelFactory;
-    private readonly AddressSettings _addressSettings;
     private readonly IAddressService _addressService;
     private readonly IOrderService _orderService;
     private readonly DexpressMessageService _dexpressMessageService;
+    private readonly IHttpContextAccessor _httpContextAccessor;
 
     private string _dexApiUrl;
     private string _username;
@@ -70,15 +61,11 @@ public class DexpressService : IDexpressService
         IRepository<DexAddress> dexAddressRepository,
         IRepository<DexpressApiLog> apiLogRepository,
         IRepository<DexpressNotifyEvent> notifyEventRepository,
-        IWorkContext workContext,
         ICustomerService customerService,
-        IStoreMappingService storeMappingService,
-        ICountryService countryService,
-        IAddressModelFactory addressModelFactory,
-        AddressSettings addressSettings,
         IAddressService addressService,
         IOrderService orderService,
-        DexpressMessageService dexpressMessageService
+        DexpressMessageService dexpressMessageService,
+        IHttpContextAccessor httpContextAccessor
         )
     {
         _logger = logger;
@@ -92,15 +79,11 @@ public class DexpressService : IDexpressService
         _dexAddressRepository = dexAddressRepository;
         _apiLogRepository = apiLogRepository;
         _notifyEventRepository = notifyEventRepository;
-        _workContext = workContext;
         _customerService = customerService;
-        _storeMappingService = storeMappingService;
-        _countryService = countryService;
-        _addressModelFactory = addressModelFactory;
-        _addressSettings = addressSettings;
         _addressService = addressService;
         _orderService = orderService;
         _dexpressMessageService = dexpressMessageService;
+        _httpContextAccessor = httpContextAccessor;
 
         _dexApiUrl = _dexpressSettings.ApiUrl;
         _username = _dexpressSettings.Username;
@@ -1065,6 +1048,11 @@ public class DexpressService : IDexpressService
     {
         return await _municipalityRepository.Table.ToListAsync();
     }
+
+    public async Task<Municipality> GetMunicipalityByMIdAsync(int municipalityId)
+    {
+        return await _municipalityRepository.Table.FirstOrDefaultAsync(m => m.MId == municipalityId);
+    }
     
     public async Task<IList<Town>> GetTownsByMunicipalityIdAsync(int municipalityId)
     {
@@ -1101,35 +1089,179 @@ public class DexpressService : IDexpressService
         await _dexAddressRepository.DeleteAsync(address);
     }
     
-    public virtual async Task<DexCustomerAddressListModel> PrepareCustomerAddressListModelAsync()
+    /// <summary>
+    /// Persists the Dexpress municipality/town/street posted with the CURRENT request's address
+    /// form onto the given address: upserts the DexAddress side record and maps the selection onto
+    /// the core Address via <see cref="ApplyDexpressLocationAsync"/>. A strict no-op when the
+    /// current request does not carry a complete Dexpress selection.
+    /// Called from two places that can both fire for one save: the <see cref="EventConsumer"/>
+    /// (address insert/update events - My Account, checkout's new-address path) and the
+    /// <see cref="Infrastructure.DexpressAddressFilter"/> (checkout's address-REUSE path, where no
+    /// entity event fires at all). The HttpContext.Items guard below makes whichever runs second a
+    /// no-op, and also swallows the re-entrant EntityUpdatedEvent raised by UpdateAddressAsync.
+    /// </summary>
+    public virtual async Task PersistDexpressLocationFromFormAsync(Address address)
     {
-        var customer = await _workContext.GetCurrentCustomerAsync();
+        if (address == null || address.Id == 0)
+            return;
 
-        var addresses = await (await _customerService.GetAddressesByCustomerIdAsync(customer.Id))
-            //enabled for the current store
-            .WhereAwait(async a => a.CountryId == null || await _storeMappingService.AuthorizeAsync(await _countryService.GetCountryByAddressAsync(a)))
-            .ToListAsync();
+        var httpContext = _httpContextAccessor.HttpContext;
+        if (httpContext == null || !httpContext.Request.HasFormContentType)
+            return;
 
-        var model = new DexCustomerAddressListModel();
-        foreach (var address in addresses)
+        var guardKey = $"Dexpress.AddressLocationApplied.{address.Id}";
+        if (httpContext.Items.ContainsKey(guardKey))
+            return;
+
+        //not a Dexpress address form (or nothing selected yet) - leave the address untouched
+        if (!TryGetDexpressLocation(httpContext.Request.Form, out _, out var municipalityId, out var townId, out var streetId))
+            return;
+
+        httpContext.Items[guardKey] = true;
+
+        //map town -> City/ZipPostalCode and street name -> Address1 prefix FIRST:
+        //ApplyDexpressLocationAsync reads the PREVIOUS street off the still-unmodified DexAddress
+        //row, so it must run before the row is upserted below
+        await ApplyDexpressLocationAsync(address, municipalityId, townId, streetId);
+
+        //UPSERT the side record: checkout's save paths call FindAddress first and can REUSE an
+        //existing Address (no insert event fires then), so blindly inserting would create duplicates
+        var dexAddress = await GetDexAddressByAddressIdAsync(address.Id);
+        if (dexAddress != null)
         {
-            var addressModel = new DexpressAddressModel();
-            await _addressModelFactory.PrepareAddressModelAsync(addressModel,
-                address: address,
-                excludeProperties: false,
-                addressSettings: _addressSettings,
-                loadCountries: async () => await _countryService.GetAllCountriesAsync((await _workContext.GetWorkingLanguageAsync()).Id));
-
-            var dexAddress = await _dexAddressRepository.Table.FirstOrDefaultAsync(a => a.AddressId == address.Id);
-            if (dexAddress != null)
-            {
-                addressModel.MunicipalityName = _municipalityRepository.Table.FirstOrDefault(m => m.MId == dexAddress.MunicipalityId)?.Name;
-                addressModel.TownName = _townRepository.Table.FirstOrDefault(t => t.TId == dexAddress.TownId)?.Name;
-                addressModel.StreetName = _streetRepository.Table.FirstOrDefault(s => s.SId == dexAddress.StreetId)?.Name;
-            }
-            
-            model.Addresses.Add(addressModel);
+            dexAddress.MunicipalityId = municipalityId;
+            dexAddress.TownId = townId;
+            dexAddress.StreetId = streetId;
+            await UpdateDexAddressAsync(dexAddress);
         }
-        return model;
+        else
+        {
+            await InsertDexAddressAsync(new DexAddress
+            {
+                AddressId = address.Id,
+                MunicipalityId = municipalityId,
+                TownId = townId,
+                StreetId = streetId,
+            });
+        }
+
+        //persist the mapped City/Zip/Address1 so the saved address passes
+        //IAddressService.IsAddressValidAsync (the guard above swallows the resulting update event)
+        await _addressService.UpdateAddressAsync(address);
+    }
+
+    /// <summary>
+    /// Extracts the Dexpress cascade selection from a posted address form. The widget posts the
+    /// ids as "&lt;prefix&gt;MunicipalityId/TownId/StreetId" (prefix = "Address.",
+    /// "BillingNewAddress.", "ShippingNewAddress.", ...). All three ids are taken from the SAME
+    /// prefix - a form cannot mix keys of different models into one selection - and empty or
+    /// non-positive values are skipped (scanning continues), so the undefined ordering of
+    /// IFormCollection.Keys cannot make the result nondeterministic. Returns the matched prefix so
+    /// callers can scope ModelState handling to exactly that model.
+    /// </summary>
+    public static bool TryGetDexpressLocation(IFormCollection form, out string prefix, out int municipalityId, out int townId, out int streetId)
+    {
+        const string municipalitySuffix = "MunicipalityId";
+
+        foreach (var key in form.Keys)
+        {
+            if (!key.EndsWith(municipalitySuffix, StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            var candidatePrefix = key[..^municipalitySuffix.Length];
+            if (TryGetPositiveInt(form, key, out municipalityId)
+                && TryGetPositiveInt(form, candidatePrefix + "TownId", out townId)
+                && TryGetPositiveInt(form, candidatePrefix + "StreetId", out streetId))
+            {
+                prefix = candidatePrefix;
+                return true;
+            }
+        }
+
+        prefix = null;
+        municipalityId = townId = streetId = 0;
+        return false;
+    }
+
+    /// <summary>
+    /// Returns the first positive int posted under the given form key; empty/unparsable values are
+    /// skipped rather than terminating the search.
+    /// </summary>
+    private static bool TryGetPositiveInt(IFormCollection form, string key, out int value)
+    {
+        if (form.TryGetValue(key, out var values))
+        {
+            foreach (var raw in values)
+            {
+                if (int.TryParse(raw, out var parsed) && parsed > 0)
+                {
+                    value = parsed;
+                    return true;
+                }
+            }
+        }
+
+        value = 0;
+        return false;
+    }
+
+    /// <summary>
+    /// Maps a selected Dexpress municipality/town/street onto the core Address so it passes
+    /// IAddressService.IsAddressValidAsync (checkout only lists addresses that pass it): the town
+    /// supplies City, the municipality supplies ZipPostalCode (falling back to the town's PttNo),
+    /// and the street name is prefixed onto the free-text house
+    /// number so Address1 holds a complete street line. The Address1 prefixing is idempotent.
+    /// Reads the PREVIOUS street from the existing DexAddress row, so it must be called BEFORE
+    /// that row is updated with the new selection.
+    /// </summary>
+    public virtual async Task ApplyDexpressLocationAsync(Address address, int municipalityId, int townId, int streetId)
+    {
+        var towns = await GetTownsByMunicipalityIdAsync(municipalityId);
+        var town = towns.FirstOrDefault(t => t.TId == townId);
+
+        //never silently skip the City/Zip mapping: the DexpressAddressFilter may already have
+        //forgiven a missing City on this very save (the widget hides and mirrors the City field),
+        //so an unresolvable town would otherwise persist an address with an empty City/Zip that
+        //checkout could never list
+        if (town == null)
+            throw new NopException($"Dexpress town {townId} (municipality {municipalityId}) could not be resolved; address {address.Id} was not updated.");
+
+        address.City = town.Name;
+
+        //the zip comes from the MUNICIPALITY (the widget's "Grad" dropdown), not the town. But
+        //Municipality.PttNo is deserialized straight from the D Express /data/municipalities feed
+        //with no [JsonPropertyName] mapping, so a feed that omits the field silently stores 0 -
+        //never write "0" into a customer's postal code: fall back to the town's PttNo, and when
+        //neither is positive leave ZipPostalCode untouched rather than writing a bogus value
+        var municipality = await GetMunicipalityByMIdAsync(municipalityId);
+        var pttNo = municipality != null && municipality.PttNo > 0 ? municipality.PttNo : town.PttNo;
+        if (pttNo > 0)
+            address.ZipPostalCode = pttNo.ToString();
+
+        var streets = await GetStreetsByTownIdAsync(townId);
+        var street = streets.FirstOrDefault(s => s.SId == streetId);
+        if (street != null && !string.IsNullOrWhiteSpace(street.Name))
+        {
+            var line = (address.Address1 ?? string.Empty).Trim();
+
+            //Address1 already holds "{previous street name} {house number}" when this address went
+            //through the widget before. When the customer picks a DIFFERENT street, prefixing the
+            //new name without first stripping the old one would stack street names
+            //("Knez Mihailova Cara Dušana 12") - corrupting the house number that
+            //ResolveRecipientLocationAsync later recovers by prefix-stripping - so the previous
+            //street's name (looked up via the not-yet-updated DexAddress row) is removed first
+            var previousDexAddress = await GetDexAddressByAddressIdAsync(address.Id);
+            if (previousDexAddress != null && previousDexAddress.StreetId != streetId)
+            {
+                var previousStreetName = _streetRepository.Table.FirstOrDefault(s => s.SId == previousDexAddress.StreetId)?.Name;
+                if (!string.IsNullOrWhiteSpace(previousStreetName)
+                    && line.StartsWith(previousStreetName, StringComparison.OrdinalIgnoreCase))
+                    line = line[previousStreetName.Length..].Trim();
+            }
+
+            address.Address1 = line.StartsWith(street.Name, StringComparison.OrdinalIgnoreCase)
+                ? line
+                : $"{street.Name} {line}".Trim();
+        }
     }
 }
