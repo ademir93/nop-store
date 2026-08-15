@@ -1,9 +1,9 @@
 ﻿using Nop.Core.Domain.Catalog;
+using Nop.Core.Domain.Common;
 using Nop.Core.Domain.Orders;
 using Nop.Core.Domain.Shipping;
 using Nop.Plugin.Shipping.Dexpress.Domain;
 using Nop.Plugin.Shipping.Dexpress.Dtos;
-using Nop.Plugin.Shipping.Dexpress.Models;
 using Nop.Services.Shipping;
 
 namespace Nop.Plugin.Shipping.Dexpress.Services;
@@ -15,6 +15,7 @@ public interface IDexpressService
     Task<bool> SyncTownsAsync();
     Task<bool> SyncStreetsAsync();
     Task<IList<Municipality>> GetAllMunicipalitiesAsync();
+    Task<Municipality> GetMunicipalityByMIdAsync(int municipalityId);
     Task<IList<Town>> GetTownsByMunicipalityIdAsync(int municipalityId);
     Task<IList<Street>> GetStreetsByTownIdAsync(int townId);
     Task<string> GetShippmentCodeAsync();
@@ -33,5 +34,6 @@ public interface IDexpressService
     Task<DexAddress> GetDexAddressByAddressIdAsync(int addressId);
     Task InsertDexAddressAsync(DexAddress address);
     Task UpdateDexAddressAsync(DexAddress address);
-    Task<DexCustomerAddressListModel> PrepareCustomerAddressListModelAsync();
+    Task ApplyDexpressLocationAsync(Address address, int municipalityId, int townId, int streetId);
+    Task PersistDexpressLocationFromFormAsync(Address address);
 }

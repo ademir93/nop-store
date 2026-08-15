@@ -17,6 +17,18 @@ public class DexpressDefaults
     public const int DefaultMassGrams = 500;
 
     /// <summary>
+    /// nopCommerce Country id of Serbia. Dexpress ships only within Serbia, so the address widget
+    /// posts this fixed value (hidden input) while the core country select stays disabled/hidden.
+    /// </summary>
+    public const int SerbiaCountryId = 198;
+
+    /// <summary>
+    /// nopCommerce StateProvince id of the single Serbian state/province row, posted alongside
+    /// <see cref="SerbiaCountryId"/> by the address widget.
+    /// </summary>
+    public const int SerbiaStateProvinceId = 1433;
+
+    /// <summary>
     /// Default value for the AddShipment "ReturnDoc" flag (0 = no return document).
     /// </summary>
     public const int ReturnDoc = 0;
