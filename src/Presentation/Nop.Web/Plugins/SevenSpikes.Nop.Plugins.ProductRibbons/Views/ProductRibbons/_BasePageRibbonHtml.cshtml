@@ -1,0 +1,19 @@
+﻿@model BasePageRibbonModel
+
+    @if (!string.IsNullOrEmpty(Model.RibbonPictureModel.PictureUrl))
+    {
+        var altText = !string.IsNullOrEmpty(Model.ImageAltText) ? Model.ImageAltText : (!string.IsNullOrEmpty(Model.Name) ? Model.Name : "");
+        <img id="ribbon-picture-@Model.ProductRibbonId-@Model.ProductId-@Model.PictureId" style="@Model.ImageStyle" src="@Model.RibbonPictureModel.PictureUrl" alt="@altText" />
+    }
+
+    @if (!string.IsNullOrEmpty(Model.Text))
+    {
+        if (string.IsNullOrEmpty(Model.RibbonPictureModel.PictureUrl))
+        {
+            <label class="ribbon-text" style="@Model.TextStyle">@Model.Text</label>
+        }
+        else
+        {
+            <label class="ribbon-image-text" style="@Model.TextStyle">@Model.Text</label>
+        }
+    }

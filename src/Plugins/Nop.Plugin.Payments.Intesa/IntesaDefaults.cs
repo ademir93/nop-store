@@ -16,6 +16,11 @@ public static class IntesaDefaults
     public const string LocaleResourcesPrefix = "Plugins.Payments.Intesa";
 
     /// <summary>
+    /// Gets the system name of the "transaction status changed" customer message template
+    /// </summary>
+    public const string TransactionStatusChangedCustomerNotification = "Payments.Intesa.TransactionStatusChanged.CustomerNotification";
+
+    /// <summary>
     /// Gets the configuration route name
     /// </summary>
     public const string ConfigurationRouteName = "Plugin.Payments.Intesa.Configure";

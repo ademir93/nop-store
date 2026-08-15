@@ -1,0 +1,318 @@
+@using SevenSpikes.Nop.Plugins.Core.Areas.Admin.Models
+@model LicenseValidationMessageModel
+<style>
+    .license-card {
+        width: 100%;
+        padding: 20px 25px;
+        border-radius: 4px;
+    }
+
+        .license-card.license-success {
+            background: linear-gradient(to right, #e8f5ec, #f6f9f7);
+        }
+
+        .license-card.license-error {
+            background: linear-gradient(90deg, #FDD1D3 0%, #FDD1D3 45%, #fffefe 100%);
+            border: 0;
+        }
+
+    .license-header {
+        display: flex;
+        align-items: center;
+        gap: 15px;
+        padding: 8px;
+        margin-bottom: 18px;
+    }
+
+    .license-success .license-header {
+        background-color: #DFF5E7;
+        color: #2E7D4F;
+    }
+
+    .license-error .license-header {
+        background-color: rgba(219, 58, 58, 0.06);
+        color: #721c24;
+    }
+
+    .check-icon {
+        color: white;
+        font-weight: bold;
+        width: 38px;
+        height: 38px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        border-radius: 8px;
+        font-size: 18px;
+    }
+
+        .check-icon i {
+            padding: 0;
+        }
+
+    .license-success .check-icon {
+        background: #28a745;
+    }
+
+    .license-error .check-icon {
+        background: #FFAFAF;
+    }
+
+    .license-title {
+        font-size: 18px;
+        font-weight: 600;        
+    }
+
+    .license-product-name {
+        font-weight: 700;
+    }
+
+    .license-success .license-product-name {
+        color: #28a745;
+    }
+
+    .license-error .license-product-name {
+        color: #c0392b;
+    }
+
+    .license-success .license-title {
+        color: #2d6a4f;
+    }
+
+    .license-error .license-title {
+        color: rgba(97, 81, 39, 1);
+    }
+
+    .license-info {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 15px;
+        font-size: 14px;
+    }
+
+    .info-item {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+    }
+
+    .label {
+        text-transform: uppercase;
+        font-size: 16px;
+        font-weight: 600;
+        letter-spacing: 0.5px;
+    }
+
+    .license-success .label {
+        color: #7a8a91;
+    }
+
+    .license-error .label {
+        color: #838492;
+    }
+
+    .value {
+        font-size: 16px;
+        font-weight: 600;
+        color: #3E2540;
+    }
+
+    .license-error .value {
+        color: #3E2540
+    }
+
+    .divider {
+        width: 1px;
+        height: 18px;
+        background: #cfd8dc;
+    }
+
+    .status {
+        padding: 4px 10px;
+        border-radius: 6px;
+        font-weight: 600;
+        border: 1px solid;
+        font-size: 16px;
+    }
+
+        .status.active {
+            display: flex;
+            align-items: center;
+            gap: 5px;
+        }
+
+    .license-success .status.active,
+    .license-success .status.type {
+        color: #28a745;
+        border: 1px solid #b7e4c7;
+    }
+
+        .license-success .status.active:before {
+            content: "";
+            display: inline-block;
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+        }
+
+        .license-success .status.active:before {
+            background: rgba(53, 202, 103, 1);
+            border: 1px solid rgba(150, 237, 179, 1);
+        }
+
+    .license-error .status.active:before {
+        background: rgba(202, 53, 53, 1);
+        border: 1px solid rgba(255, 164, 141, 1);
+    }
+
+    .license-error .status.active,
+    .license-error .status.type {
+        color: #872A03;
+        border-color: #87030342;
+    }
+</style>
+@if (Model?.ShowMessage == true && (!string.IsNullOrEmpty(Model.Message) || !string.IsNullOrEmpty(Model.ConfigureDomainUrl) || !string.IsNullOrEmpty(Model.RenewLicenseUrl)))
+{
+    var isError = Model.IsError;
+    // Determine colors based on license status
+    // Valid licenses: light green background with black text
+    // Errors/Trial: light red background with black text
+    var backgroundColor = isError ? "#f8d7da" : "linear-gradient(to right, #e8f5ec, #f6f9f7)"; // light red for error, light green for valid
+    var cardClass = isError ? "license-error" : "license-success";
+    var textColor = "#2E7D4F"; // black text for both valid and error
+    var iconClass = isError ? "fa-exclamation-circle" : "fa-check-circle";
+
+    <div style="margin-bottom: 20px; margin-top: 0;">
+        <!-- Combined Message Banner and License Details in Single Box -->
+        <div class="license-card @cardClass">
+
+            <!-- Main Message (prefer API Message) -->
+            @if (!string.IsNullOrEmpty(Model.Message))
+            {
+                <div class="license-header" style="margin-bottom: @(Model.ShowDetails || !string.IsNullOrEmpty(Model.ConfigureDomainUrl) || !string.IsNullOrEmpty(Model.RenewLicenseUrl) ? " 15px" : "0");">
+                    <div class="check-icon"><i class="fa @iconClass"></i></div>
+                    <div class="license-title">
+                        @if (!string.IsNullOrEmpty(Model.ProductName) && Model.Message.IndexOf(Model.ProductName, StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            var idx = Model.Message.IndexOf(Model.ProductName, StringComparison.OrdinalIgnoreCase);
+                            @Html.Raw(Html.Encode(Model.Message.Substring(0, idx)))<span class="license-product-name">@Model.Message.Substring(idx, Model.ProductName.Length)</span>@Html.Raw(Html.Encode(Model.Message.Substring(idx + Model.ProductName.Length)))
+                        }
+                        else
+                        {
+                            @Model.Message
+                        }
+                    </div>
+                </div>
+            }
+
+            @if (!string.IsNullOrEmpty(Model.ConfigureDomainUrl))
+            {
+                var shopBaseUrl = "";
+                try { shopBaseUrl = new Uri(Model.ConfigureDomainUrl).GetLeftPart(UriPartial.Authority); } catch { }
+                var purchaseUrl = string.IsNullOrEmpty(shopBaseUrl) ? Model.ConfigureDomainUrl : shopBaseUrl;
+                <div style="margin-bottom: 8px;">
+                    <a href="@Model.ConfigureDomainUrl" target="_blank" rel="noopener noreferrer" style="color: rgba(97, 81, 39, 1); text-decoration: underline; font-weight: 500;">You can configure domain from here.</a>
+                </div>
+                <div style="margin-bottom: @(Model.ShowDetails || !string.IsNullOrEmpty(Model.RenewLicenseUrl) ? " 15px" : "0"); font-size: 15px; color: #6c757d; font-style: italic;">
+                    Note: If you already have a license, please manage your domain from <a href="@Model.ConfigureDomainUrl" target="_blank" rel="noopener noreferrer" style="color: #6c757d; text-decoration: underline;">My Downloadable Products</a>. If you don't have a license, you can <a href="@purchaseUrl" target="_blank" rel="noopener noreferrer" style="color: #6c757d; text-decoration: underline;">purchase one here</a>.
+                </div>
+            }
+
+            @if (!string.IsNullOrEmpty(Model.RenewLicenseUrl))
+            {
+                <div style="margin-bottom: @(Model.ShowDetails ? " 15px" : "0");">
+                    <a href="@Model.RenewLicenseUrl" target="_blank" rel="noopener noreferrer" style="color: rgba(97, 81, 39, 1); text-decoration: underline; font-weight: 500;">Renew your license here</a>
+                </div>
+            }
+
+            @if (Model.ShowDetails)
+            {
+                <!-- License Details Section - Same Box, No Vertical Lines -->
+                <div class="license-info">
+
+                    <!-- Domain -->
+                    <div class="info-item" style="flex: 1;">
+                        <div class="label">Domain:</div>
+                        <div class="value">
+                            @if (!string.IsNullOrWhiteSpace(Model.DomainName))
+                            {
+                                @Model.DomainName
+                            }
+                            else
+                            {
+                                <span style="color: @textColor;">N/A</span>
+                            }
+                        </div>
+                    </div>
+                    <div class="divider"></div>
+                    <!-- Status -->
+                    <div class="info-item" style="flex: 1;">
+                        <div class="label">Status:</div>
+                        <div class="status active">
+                            @if (Model.ValidityDate.HasValue)
+                            {
+                                var validityDate = Model.ValidityDate.Value;
+                                if (validityDate == DateTime.MaxValue)
+                                {
+                                    <span>Active</span>
+                                }
+                                else
+                                {
+                                    var isExpired = validityDate < DateTime.UtcNow;
+                                    var statusColor = isExpired ? "#721c24" : "#079c29";
+                                    var statusText = isExpired ? "Expired" : "Active";
+                                    <span style="color: @statusColor; font-weight: bold;">@statusText</span>
+                                }
+                            }
+                            else
+                            {
+                                <span style="color: @textColor;">N/A</span>
+                            }
+                        </div>
+                    </div>
+                    <div class="divider"></div>
+                    <!-- License Type -->
+                    <div class="info-item" style="flex: 1;">
+                        <div class="label">License Type:</div>
+                        <div class="status type">
+                            @if (!string.IsNullOrWhiteSpace(Model.LicenseType))
+                            {
+                                @Model.LicenseType
+                            }
+                            else
+                            {
+                                <span style="color: @textColor;">N/A</span>
+                            }
+                        </div>
+                    </div>
+                    <div class="divider"></div>
+                    <!-- Expiry Date -->
+                    <div class="info-item" style="flex: 1;">
+                        <div class="label">Expiry Date:</div>
+                        <div class="value">
+                            @if (Model.ValidityDate.HasValue)
+                            {
+                                var validityDate = Model.ValidityDate.Value;
+                                if (validityDate == DateTime.MaxValue)
+                                {
+                                    <span>Lifetime</span>
+                                }
+                                else
+                                {
+                                    var dateColor = validityDate < DateTime.UtcNow ? "#721c24" : "#079c29";
+                                    <span style="color: @dateColor;">@validityDate.ToString("MM/dd/yyyy")</span>
+                                }
+                            }
+                            else
+                            {
+                                <span style="color: @textColor;">N/A</span>
+                            }
+                        </div>
+                    </div>
+
+                </div>
+            }
+        </div>
+    </div>
+}

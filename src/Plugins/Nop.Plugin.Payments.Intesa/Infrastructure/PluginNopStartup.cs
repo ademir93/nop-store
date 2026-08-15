@@ -19,6 +19,10 @@ public class PluginNopStartup : INopStartup
     public virtual void ConfigureServices(IServiceCollection services, IConfiguration configuration)
     {
         services.AddScoped<IIntesaService, IntesaService>();
+
+        //registered as the concrete type on purpose: this only ADDS a plugin notification, so the
+        //core IWorkflowMessageService registration must stay untouched
+        services.AddScoped<IntesaMessageService>();
     }
 
     /// <summary>

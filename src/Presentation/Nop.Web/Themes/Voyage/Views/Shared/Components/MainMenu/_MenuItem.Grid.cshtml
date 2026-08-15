@@ -1,0 +1,38 @@
+@model MenuItemModel
+
+<li class="menu__item @(Model.ChildrenItems.Any() ? "menu-dropdown" : "") @Model.CssClass" data-item-id="@Model.Id" role="menuitem">
+    @await Html.PartialAsync("_MenuItem.cshtml", Model)
+    <div class="plus-button"></div>
+
+    <ul class="menu__grid-view sublist-wrap" role="menu" aria-label="@Model.Title">
+        <li class="back-button"><span>Back</span></li>
+        @foreach (var item in Model.ChildrenItems)
+        {
+            <li class="menu__group" role="menuitem">
+                @if (item.Picture is not null)
+                {
+                    <div class="grid-menu-img-wrapper">
+                        <img src="@item.Picture.ImageUrl" alt="@item.Picture.AlternateText" title="@item.Picture.Title" class="menu__image">
+                    </div>
+                }
+                <a href="@item.Url" class="menu__image-link @(string.IsNullOrEmpty(item.Url) ? "menu__link--inactive" : "") @(item.ChildrenItems.Any() ? "with-subcategories" : "")"><span>@item.Title</span></a>
+                @if (item.ChildrenItems.Any())
+                {
+                    <div class="plus-button"></div>
+                }
+                @if (item.ChildrenItems.Any())
+                {
+                    <ul class="sublist-wrap">
+                        <li class="back-button"><span>Back</span></li>
+                        @foreach (var menuItem in item.ChildrenItems)
+                        {
+                            <li>
+                                @await Html.PartialAsync("_MenuItem.cshtml", menuItem)
+                            </li>
+                        }
+                    </ul>
+                }
+            </li>
+        }
+    </ul>
+</li>

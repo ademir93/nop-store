@@ -11,6 +11,7 @@ using Nop.Plugin.Payments.Intesa.Domain;
 using Nop.Plugin.Payments.Intesa.Models;
 using Nop.Services.Common;
 using Nop.Services.Configuration;
+using Nop.Services.Customers;
 using Nop.Services.Directory;
 using Nop.Services.Logging;
 using Nop.Services.Orders;
@@ -29,9 +30,11 @@ public class IntesaService : IIntesaService
     protected readonly IAddressService _addressService;
     protected readonly ICountryService _countryService;
     protected readonly ICurrencyService _currencyService;
+    protected readonly ICustomerService _customerService;
     protected readonly IEncryptionService _encryptionService;
     protected readonly IGenericAttributeService _genericAttributeService;
     protected readonly ILogger _logger;
+    protected readonly IntesaMessageService _intesaMessageService;
     protected readonly IOrderProcessingService _orderProcessingService;
     protected readonly IOrderService _orderService;
     protected readonly IRepository<IntesaTransaction> _transactionRepository;
@@ -100,9 +103,11 @@ public class IntesaService : IIntesaService
         IAddressService addressService,
         ICountryService countryService,
         ICurrencyService currencyService,
+        ICustomerService customerService,
         IEncryptionService encryptionService,
         IGenericAttributeService genericAttributeService,
         ILogger logger,
+        IntesaMessageService intesaMessageService,
         IOrderProcessingService orderProcessingService,
         IOrderService orderService,
         IRepository<IntesaTransaction> transactionRepository,
@@ -115,9 +120,11 @@ public class IntesaService : IIntesaService
         _addressService = addressService;
         _countryService = countryService;
         _currencyService = currencyService;
+        _customerService = customerService;
         _encryptionService = encryptionService;
         _genericAttributeService = genericAttributeService;
         _logger = logger;
+        _intesaMessageService = intesaMessageService;
         _orderProcessingService = orderProcessingService;
         _orderService = orderService;
         _transactionRepository = transactionRepository;
@@ -158,6 +165,20 @@ public class IntesaService : IIntesaService
     protected static string GenerateRnd()
     {
         return new string(RandomNumberGenerator.GetItems<char>(RndChars, 20));
+    }
+
+    /// <summary>
+    /// Maps an ISO 4217 numeric currency code (the wire value, e.g. "941") to its alphabetic code
+    /// (e.g. "RSD") through the plugin's single currency table; returns null when the code is not
+    /// recognised, so callers can fall back to the raw wire value
+    /// </summary>
+    /// <param name="numericCode">The numeric currency code</param>
+    /// <returns>The alphabetic code, or null when unrecognised</returns>
+    public static string GetAlphaCurrencyCode(string numericCode)
+    {
+        return !string.IsNullOrWhiteSpace(numericCode) && _numericCurrencyCodes.TryGetValue(numericCode.Trim(), out var alphaCode)
+            ? alphaCode
+            : null;
     }
 
     /// <summary>
@@ -628,15 +649,19 @@ public class IntesaService : IIntesaService
     /// dump the customer on the homepage.
     /// </summary>
     /// <param name="result">The parsed callback outcome</param>
-    /// <returns>A task that represents the asynchronous operation</returns>
-    protected virtual async Task SaveTransactionAsync(IntesaCallbackResult result)
+    /// <returns>
+    /// A task that represents the asynchronous operation
+    /// The task result contains the inserted transaction, or null when nothing was recorded
+    /// (no matched order, or the insert failed) - callers must tolerate a null
+    /// </returns>
+    protected virtual async Task<IntesaTransaction> SaveTransactionAsync(IntesaCallbackResult result)
     {
         if (result.Order == null)
-            return;
+            return null;
 
         try
         {
-            await _transactionRepository.InsertAsync(new IntesaTransaction
+            var transaction = new IntesaTransaction
             {
                 OrderId = result.Order.Id,
                 Oid = result.Oid,
@@ -655,7 +680,10 @@ public class IntesaService : IIntesaService
                 Currency = result.Currency,
                 Success = result.Success,
                 CreatedOnUtc = DateTime.UtcNow
-            }, false);
+            };
+            await _transactionRepository.InsertAsync(transaction, false);
+
+            return transaction;
         }
         catch (Exception exception)
         {
@@ -663,6 +691,39 @@ public class IntesaService : IIntesaService
             //here (missing table, column truncation) must not abort a callback that has already been
             //authenticated - and at the success call site the order is ALREADY marked paid by now
             await _logger.ErrorAsync("Intesa payment: could not record the gateway transaction (the payment flow was not affected)", exception);
+
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Emails the customer the outcome of a recorded transaction through the plugin's message
+    /// template. Failures are swallowed BY DESIGN (logged, never rethrown), mirroring
+    /// <see cref="SaveTransactionAsync"/>: the notification is a courtesy, never a precondition of
+    /// the payment - a mail/template problem must not abort a callback that has already been
+    /// authenticated (and, at the success call site, already marked the order as paid).
+    /// </summary>
+    /// <param name="order">The order the callback was matched to</param>
+    /// <param name="transaction">The recorded transaction (null when the insert failed - nothing is sent)</param>
+    /// <param name="status">The terminal transaction status</param>
+    /// <returns>A task that represents the asynchronous operation</returns>
+    protected virtual async Task NotifyCustomerAsync(Order order, IntesaTransaction transaction, IntesaTransactionStatus status)
+    {
+        if (order == null || transaction == null)
+            return;
+
+        try
+        {
+            //the customer's own language when it is known; 0 is safe - the message service's
+            //EnsureLanguageIsActiveAsync falls back to the store default
+            var customer = await _customerService.GetCustomerByIdAsync(order.CustomerId);
+            var languageId = customer?.LanguageId ?? 0;
+
+            await _intesaMessageService.SendTransactionStatusChangedCustomerNotificationAsync(order, transaction, status, languageId);
+        }
+        catch (Exception exception)
+        {
+            await _logger.ErrorAsync($"Intesa payment: could not send the transaction status notification ({status}) to the customer of order {order.CustomOrderNumber} (the payment flow was not affected)", exception);
         }
     }
 
@@ -950,14 +1011,16 @@ public class IntesaService : IIntesaService
         if (order.PaymentStatus == PaymentStatus.Paid)
         {
             result.AlreadyPaid = true;
-            await SaveTransactionAsync(result);
+            var replayedTransaction = await SaveTransactionAsync(result);
+            await NotifyCustomerAsync(order, replayedTransaction, IntesaTransactionStatus.AlreadyPaid);
             return result;
         }
 
         //reconcile the echoed amount/currency/rnd against the attempts stored at redirect time
         if (!await ReconcileEchoedValuesAsync(order, result, settings))
         {
-            await SaveTransactionAsync(result);
+            var failedTransaction = await SaveTransactionAsync(result);
+            await NotifyCustomerAsync(order, failedTransaction, IntesaTransactionStatus.ReconciliationFailed);
             return result;
         }
 
@@ -979,7 +1042,8 @@ public class IntesaService : IIntesaService
         }
 
         //record the attempt only after result.Success has its final value
-        await SaveTransactionAsync(result);
+        var transaction = await SaveTransactionAsync(result);
+        await NotifyCustomerAsync(order, transaction, result.Success ? IntesaTransactionStatus.Approved : IntesaTransactionStatus.Declined);
 
         return result;
     }
