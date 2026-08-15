@@ -1,9 +1,11 @@
-﻿using Nop.Core.Domain.Orders;
+﻿using Nop.Core.Domain.Common;
+using Nop.Core.Domain.Orders;
 using Nop.Core.Domain.Shipping;
 using Nop.Core.Events;
 using Nop.Plugin.Shipping.Dexpress.Domain;
 using Nop.Plugin.Shipping.Dexpress.Services;
 using Nop.Services.Catalog;
+using Nop.Services.Common;
 using Nop.Services.Events;
 using Nop.Services.Localization;
 using Nop.Services.Messages;
@@ -13,7 +15,9 @@ using NUglify.Helpers;
 
 namespace Nop.Plugin.Shipping.Dexpress;
 
-public class EventConsumer : IConsumer<EntityUpdatedEvent<Order>>
+public class EventConsumer : IConsumer<EntityUpdatedEvent<Order>>,
+    IConsumer<EntityInsertedEvent<Address>>,
+    IConsumer<EntityUpdatedEvent<Address>>
 {
     private readonly IOrderService _orderService;
     private readonly IProductService _productService;
@@ -22,11 +26,11 @@ public class EventConsumer : IConsumer<EntityUpdatedEvent<Order>>
     private readonly INotificationService _notificationService;
     private readonly ILocalizationService _localizationService;
     private readonly IDexpressService _dexpressService;
-    
+
     public EventConsumer(
-        IOrderService orderService, 
-        IProductService productService, 
-        IShipmentService shipmentService, 
+        IOrderService orderService,
+        IProductService productService,
+        IShipmentService shipmentService,
         IEventPublisher eventPublisher,
         INotificationService notificationService,
         ILocalizationService localizationService,
@@ -101,5 +105,22 @@ public class EventConsumer : IConsumer<EntityUpdatedEvent<Order>>
         
         var message = await _localizationService.GetResourceAsync("Admin.Orders.Shipments.Added");
         _notificationService.SuccessNotification(message);
+    }
+
+    /// <summary>
+    /// Persists the Dexpress municipality/town/street posted with a public address form whenever
+    /// an Address is inserted or updated (My Account add/edit and checkout's NEW-address path).
+    /// Checkout's address-REUSE path fires no entity event at all - that path is covered by
+    /// <see cref="Infrastructure.DexpressAddressFilter"/>; the shared service routine is
+    /// idempotent per request, so overlap between the two is harmless.
+    /// </summary>
+    public async Task HandleEventAsync(EntityInsertedEvent<Address> eventMessage)
+    {
+        await _dexpressService.PersistDexpressLocationFromFormAsync(eventMessage.Entity);
+    }
+
+    public async Task HandleEventAsync(EntityUpdatedEvent<Address> eventMessage)
+    {
+        await _dexpressService.PersistDexpressLocationFromFormAsync(eventMessage.Entity);
     }
 }
