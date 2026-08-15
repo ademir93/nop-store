@@ -794,11 +794,15 @@ public class DexpressService : IDexpressService
     {
         if (!string.IsNullOrWhiteSpace(notifyEvent.NID))
         {
-            //the extra RID match is defensive: the D Express documentation does not state whether nID is
+            //Code is part of the match because two events carrying DIFFERENT statuses are never re-sends of
+            //one another, whatever their nID: a genuine re-send repeats the status it failed to deliver.
+            //Without it, "picked up" (3) silently swallows the "delivered" (1) that follows it whenever the
+            //carrier reuses an nID - the status would be marked processed and never applied to the order.
+            //The extra RID match is defensive: the D Express documentation does not state whether nID is
             //globally unique or only a per-shipment counter, so without it an nID collision between two
             //different shipments could suppress a genuine notification
             var query = _notifyEventRepository.Table
-                .Where(e => e.NID == notifyEvent.NID && e.Processed && e.Id != notifyEvent.Id);
+                .Where(e => e.NID == notifyEvent.NID && e.Code == notifyEvent.Code && e.Processed && e.Id != notifyEvent.Id);
 
             var rid = notifyEvent.RID;
             if (!string.IsNullOrWhiteSpace(rid))
