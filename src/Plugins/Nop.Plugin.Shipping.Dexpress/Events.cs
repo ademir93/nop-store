@@ -62,7 +62,7 @@ public class EventConsumer : IConsumer<EntityUpdatedEvent<Order>>,
         if (checkOrderDexpress?.Id > 0)
             return; // Already processed by Dexpress
 
-        var orderItems = await _orderService.GetOrderItemsAsync(order.Id);
+        var orderItems = await _orderService.GetOrderItemsAsync(order.Id, isShipEnabled: true);
         if (orderItems == null || !orderItems.Any())
             return;
         
