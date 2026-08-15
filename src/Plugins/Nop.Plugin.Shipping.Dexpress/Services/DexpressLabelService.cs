@@ -2,6 +2,7 @@ using System.Globalization;
 using iTextSharp.text;
 using iTextSharp.text.pdf;
 using Nop.Core.Domain.Common;
+using Nop.Core.Domain.Payments;
 using Nop.Core.Infrastructure;
 using Nop.Data;
 using Nop.Plugin.Shipping.Dexpress.Domain;
@@ -245,6 +246,10 @@ public class DexpressLabelService : IDexpressLabelService
                 ? "-"
                 : (string.IsNullOrWhiteSpace(order.CustomOrderNumber) ? order.Id.ToString() : order.CustomOrderNumber);
             var otkupnina = isCod ? Money(order.OrderTotal) : "-";
+            //An already paid order carries no value to collect, so print 0,00 instead of the order total
+            var vrednost = order == null
+                ? "-"
+                : Money(order.PaymentStatus == PaymentStatus.Paid ? decimal.Zero : order.OrderTotal);
             var masa = shipment.TotalWeight.HasValue ? Weight(shipment.TotalWeight.Value) : "-";
 
             //Napomena: show the admin comment unless it is the internal "Dexpress SmID:" marker
@@ -259,7 +264,7 @@ public class DexpressLabelService : IDexpressLabelService
             AddDetailRow(leftDetails, "Usluga plaća:", PaymentByLabel(_dexpressSettings.PaymentBy), Bold(7f), Regular(7f));
             AddDetailRow(leftDetails, "Povratna dokumentacija:", "-", Bold(7f), Regular(7f));
             AddDetailRow(leftDetails, "Otkupnina:", otkupnina, Bold(7f), Regular(7f));
-            AddDetailRow(leftDetails, "Vrednost:", order == null ? "-" : Money(order.OrderTotal), Bold(7f), Regular(7f));
+            AddDetailRow(leftDetails, "Vrednost:", vrednost, Bold(7f), Regular(7f));
             AddDetailRow(leftDetails, "Sadržaj:", "Roba", Bold(7f), Regular(7f));
             AddDetailRow(leftDetails, "Masa:", masa, Bold(7f), Regular(7f));
             detailsTable.AddCell(new PdfPCell(leftDetails) { Border = Box, Padding = 3f });
