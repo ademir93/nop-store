@@ -84,6 +84,14 @@ public static class IntesaDefaults
     public const string AttemptAttributeNamePrefix = "Payments.Intesa.Attempt.";
 
     /// <summary>
+    /// Gets the HttpContext.Items key set before the core MarkOrderAsPaidAsync call to tell other
+    /// plugins not to auto-create shipments during the payment callback. Nop.Plugin.Shipping.Dexpress
+    /// reads this same literal key (it declares its own copy of the constant - there is deliberately
+    /// no project reference between the plugins), so the two literals must stay in sync.
+    /// </summary>
+    public const string SuppressAutoShipmentCreationKey = "Nop.SuppressAutoShipmentCreation";
+
+    /// <summary>
     /// NestPay wire-level field names (request and response)
     /// </summary>
     public static class Fields

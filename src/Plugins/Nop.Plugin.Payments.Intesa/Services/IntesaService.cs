@@ -33,6 +33,7 @@ public class IntesaService : IIntesaService
     protected readonly ICustomerService _customerService;
     protected readonly IEncryptionService _encryptionService;
     protected readonly IGenericAttributeService _genericAttributeService;
+    protected readonly IHttpContextAccessor _httpContextAccessor;
     protected readonly ILogger _logger;
     protected readonly IntesaMessageService _intesaMessageService;
     protected readonly IOrderProcessingService _orderProcessingService;
@@ -106,6 +107,7 @@ public class IntesaService : IIntesaService
         ICustomerService customerService,
         IEncryptionService encryptionService,
         IGenericAttributeService genericAttributeService,
+        IHttpContextAccessor httpContextAccessor,
         ILogger logger,
         IntesaMessageService intesaMessageService,
         IOrderProcessingService orderProcessingService,
@@ -123,6 +125,7 @@ public class IntesaService : IIntesaService
         _customerService = customerService;
         _encryptionService = encryptionService;
         _genericAttributeService = genericAttributeService;
+        _httpContextAccessor = httpContextAccessor;
         _logger = logger;
         _intesaMessageService = intesaMessageService;
         _orderProcessingService = orderProcessingService;
@@ -1216,6 +1219,14 @@ public class IntesaService : IIntesaService
 
         if (_orderProcessingService.CanMarkOrderAsPaid(order))
         {
+            //flag the current request so that shipping plugins (Nop.Plugin.Shipping.Dexpress) do not
+            //auto-create a shipment for the transient Pending -> Processing transition that the core
+            //MarkOrderAsPaidAsync performs (and which the scope below reverts right afterwards);
+            //the flag lives only for this request, so it never needs to be removed
+            var httpContext = _httpContextAccessor.HttpContext;
+            if (httpContext != null)
+                httpContext.Items[IntesaDefaults.SuppressAutoShipmentCreationKey] = true;
+
             //the scope tells the plugin's OrderStatusChangedEvent consumer to revert the automatic
             //Pending -> Processing transition: the merchant wants the order status left untouched by payment
             using (IntesaOrderStatusScope.Suppress())
