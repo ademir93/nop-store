@@ -9,6 +9,7 @@ using Nop.Core;
 using Nop.Core.Domain.Catalog;
 using Nop.Core.Domain.Common;
 using Nop.Core.Domain.Orders;
+using Nop.Core.Domain.Payments;
 using Nop.Core.Domain.Shipping;
 using Nop.Data;
 using Nop.Plugin.Shipping.Dexpress.Domain;
@@ -889,6 +890,8 @@ public class DexpressService : IDexpressService
                         await _orderProcessingService.ShipAsync(shipment, false);
 
                     await _orderProcessingService.DeliverAsync(shipment, false);
+
+                    await MarkDeliveredOrderPaidAsync(order.Id);
                     break;
             }
         }
@@ -899,6 +902,37 @@ public class DexpressService : IDexpressService
         }
 
         return shipment;
+    }
+
+    /// <summary>
+    /// Marks a just-delivered order as paid so it can reach Complete. Core only completes an order whose
+    /// PaymentStatus is Paid (see CheckAndSaveOrderStatusAsync), and with cash on delivery the courier
+    /// collects the money at the door - so delivery IS the payment. MarkOrderAsPaidAsync runs
+    /// CheckOrderStatusAsync itself, which is what actually moves the order to Complete.
+    /// </summary>
+    /// <param name="orderId">Identifier of the delivered order</param>
+    /// <returns>A task that represents the asynchronous operation</returns>
+    private async Task MarkDeliveredOrderPaidAsync(int orderId)
+    {
+        //deliberately re-read the order: DeliverAsync loaded and updated its own instance, so the one we
+        //were handed is stale and writing it back would undo the shipping status core just set
+        var order = await _orderService.GetOrderByIdAsync(orderId);
+        if (order == null)
+            return;
+
+        //already paid - DeliverAsync's own CheckOrderStatusAsync has completed the order
+        if (order.PaymentStatus == PaymentStatus.Paid)
+            return;
+
+        //cancelled, refunded or voided: the money is settled elsewhere and MarkOrderAsPaidAsync would throw
+        if (!_orderProcessingService.CanMarkOrderAsPaid(order))
+        {
+            await _logger.WarningAsync(
+                $"Dexpress delivery could not mark order {order.Id} as paid (order status {order.OrderStatus}, payment status {order.PaymentStatus})");
+            return;
+        }
+
+        await _orderProcessingService.MarkOrderAsPaidAsync(order);
     }
 
     /// <summary>
