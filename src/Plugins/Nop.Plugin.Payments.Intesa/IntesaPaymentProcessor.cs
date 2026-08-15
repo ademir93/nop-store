@@ -1,12 +1,14 @@
 using Microsoft.AspNetCore.Http;
 using Nop.Core;
 using Nop.Core.Domain.Cms;
+using Nop.Core.Domain.Messages;
 using Nop.Core.Domain.Orders;
 using Nop.Core.Domain.Payments;
 using Nop.Plugin.Payments.Intesa.Components;
 using Nop.Services.Cms;
 using Nop.Services.Configuration;
 using Nop.Services.Localization;
+using Nop.Services.Messages;
 using Nop.Services.Orders;
 using Nop.Services.Payments;
 using Nop.Services.Plugins;
@@ -21,8 +23,11 @@ public class IntesaPaymentProcessor : BasePlugin, IPaymentMethod, IWidgetPlugin
 {
     #region Fields
 
+    protected readonly EmailAccountSettings _emailAccountSettings;
+    protected readonly IEmailAccountService _emailAccountService;
     protected readonly IHttpContextAccessor _httpContextAccessor;
     protected readonly ILocalizationService _localizationService;
+    protected readonly IMessageTemplateService _messageTemplateService;
     protected readonly IntesaPaymentSettings _intesaPaymentSettings;
     protected readonly IOrderTotalCalculationService _orderTotalCalculationService;
     protected readonly ISettingService _settingService;
@@ -34,8 +39,11 @@ public class IntesaPaymentProcessor : BasePlugin, IPaymentMethod, IWidgetPlugin
 
     #region Ctor
 
-    public IntesaPaymentProcessor(IHttpContextAccessor httpContextAccessor,
+    public IntesaPaymentProcessor(EmailAccountSettings emailAccountSettings,
+        IEmailAccountService emailAccountService,
+        IHttpContextAccessor httpContextAccessor,
         ILocalizationService localizationService,
+        IMessageTemplateService messageTemplateService,
         IntesaPaymentSettings intesaPaymentSettings,
         IOrderTotalCalculationService orderTotalCalculationService,
         ISettingService settingService,
@@ -43,8 +51,11 @@ public class IntesaPaymentProcessor : BasePlugin, IPaymentMethod, IWidgetPlugin
         PaymentSettings paymentSettings,
         WidgetSettings widgetSettings)
     {
+        _emailAccountSettings = emailAccountSettings;
+        _emailAccountService = emailAccountService;
         _httpContextAccessor = httpContextAccessor;
         _localizationService = localizationService;
+        _messageTemplateService = messageTemplateService;
         _intesaPaymentSettings = intesaPaymentSettings;
         _orderTotalCalculationService = orderTotalCalculationService;
         _settingService = settingService;
@@ -276,23 +287,13 @@ public class IntesaPaymentProcessor : BasePlugin, IPaymentMethod, IWidgetPlugin
     }
 
     /// <summary>
-    /// Install the plugin
+    /// Registers every locale resource the plugin uses (English plus the Serbian overrides).
+    /// Called from BOTH install and update so stores that already had the plugin pick new keys up
+    /// on a version bump; AddOrUpdateLocaleResourceAsync is idempotent by design.
     /// </summary>
     /// <returns>A task that represents the asynchronous operation</returns>
-    public override async Task InstallAsync()
+    protected virtual async Task AddLocaleResourcesAsync()
     {
-        //settings
-        var settings = new IntesaPaymentSettings
-        {
-            StoreType = "3d_pay_hosting",
-            TransactionType = IntesaDefaults.TransactionTypes.Auth,
-            HashAlgorithm = IntesaDefaults.HashAlgorithms.Ver2,
-            Language = "en",
-            RefreshTime = 3
-        };
-        await _settingService.SaveSettingAsync(settings);
-
-        //locales
         await _localizationService.AddOrUpdateLocaleResourceAsync(new Dictionary<string, string>
         {
             ["Plugins.Payments.Intesa.Fields.ClientId"] = "Client ID",
@@ -345,11 +346,19 @@ public class IntesaPaymentProcessor : BasePlugin, IPaymentMethod, IWidgetPlugin
             ["Plugins.Payments.Intesa.Receipt.Field.ErrorMessage"] = "Error message",
             ["Plugins.Payments.Intesa.Receipt.NotAvailable"] = "-",
             ["Plugins.Payments.Intesa.Receipt.Home"] = "Go to home page",
-            ["Plugins.Payments.Intesa.Receipt.OrderDetails"] = "Order details"
+            ["Plugins.Payments.Intesa.Receipt.OrderDetails"] = "Order details",
+            ["Plugins.Payments.Intesa.TransactionStatus.Approved"] = "Payment approved",
+            ["Plugins.Payments.Intesa.TransactionStatus.Declined"] = "Payment declined",
+            ["Plugins.Payments.Intesa.TransactionStatus.ReconciliationFailed"] = "Payment verification failed",
+            ["Plugins.Payments.Intesa.TransactionStatus.AlreadyPaid"] = "Payment already recorded",
+            //NOT under the plugin's locale prefix (the admin message-template grid expects this exact
+            //key shape), so UninstallAsync deletes it explicitly - the prefix sweep cannot catch it
+            [$"Admin.ContentManagement.MessageTemplates.Description.{IntesaDefaults.TransactionStatusChangedCustomerNotification}"] = "This message template is used to notify a customer about the outcome of a Banca Intesa payment transaction"
         });
 
-        //Serbian receipt-page translations for both scripts; the per-culture overload is a no-op
-        //when no language with that culture is installed, so registering them is always safe
+        //Serbian receipt-page and transaction-status translations for both scripts; the per-culture
+        //overload is a no-op when no language with that culture is installed, so registering them is
+        //always safe
         var serbianResources = new Dictionary<string, string>
         {
             ["Plugins.Payments.Intesa.Receipt.Title"] = "Rezultat plaćanja",
@@ -366,11 +375,80 @@ public class IntesaPaymentProcessor : BasePlugin, IPaymentMethod, IWidgetPlugin
             ["Plugins.Payments.Intesa.Receipt.Field.MdStatus"] = "Statusni kod 3D transakcije",
             ["Plugins.Payments.Intesa.Receipt.Field.ErrorMessage"] = "Poruka o grešci",
             ["Plugins.Payments.Intesa.Receipt.Home"] = "Početna strana",
-            ["Plugins.Payments.Intesa.Receipt.OrderDetails"] = "Detalji narudžbine"
+            ["Plugins.Payments.Intesa.Receipt.OrderDetails"] = "Detalji narudžbine",
+            ["Plugins.Payments.Intesa.TransactionStatus.Approved"] = "Plaćanje odobreno",
+            ["Plugins.Payments.Intesa.TransactionStatus.Declined"] = "Plaćanje odbijeno",
+            ["Plugins.Payments.Intesa.TransactionStatus.ReconciliationFailed"] = "Provera plaćanja nije uspela",
+            ["Plugins.Payments.Intesa.TransactionStatus.AlreadyPaid"] = "Plaćanje je već evidentirano"
         };
         foreach (var culture in new[] { "sr-Latn-RS", "sr-Cyrl-RS" })
             foreach (var (resourceName, resourceValue) in serbianResources)
                 await _localizationService.AddOrUpdateLocaleResourceAsync(resourceName, resourceValue, culture);
+    }
+
+    /// <summary>
+    /// Seeds the "transaction status changed" customer message template. Idempotent guard-then-insert:
+    /// once the template exists it is never touched again, so a merchant's edits (wording, activation
+    /// state, email account) survive plugin updates. Called from BOTH install and update so stores
+    /// that already had the plugin pick the template up on a version bump.
+    /// </summary>
+    /// <returns>A task that represents the asynchronous operation</returns>
+    protected virtual async Task AddMessageTemplateAsync()
+    {
+        //only inserted when absent so an owner's edits are never overwritten
+        var existingTemplates = await _messageTemplateService.GetMessageTemplatesByNameAsync(IntesaDefaults.TransactionStatusChangedCustomerNotification);
+        if (existingTemplates?.Any() ?? false)
+            return;
+
+        var emailAccount = await _emailAccountService.GetEmailAccountByIdAsync(_emailAccountSettings.DefaultEmailAccountId)
+            ?? (await _emailAccountService.GetAllEmailAccountsAsync()).FirstOrDefault()
+            ?? throw new Exception("Default email account cannot be loaded");
+
+        await _messageTemplateService.InsertMessageTemplateAsync(new MessageTemplate
+        {
+            Name = IntesaDefaults.TransactionStatusChangedCustomerNotification,
+            //%Order.OrderNumber% resolves to the order's CustomOrderNumber - the number the customer sees
+            Subject = "%Store.Name%. Payment update for order #%Order.OrderNumber%",
+            Body = "<p><a href=\"%Store.URL%\">%Store.Name%</a><br /><br />" +
+                "Hello %Order.CustomerFullName%,<br /><br />" +
+                "The status of your payment is: <strong>%Intesa.StatusName%</strong><br /><br />" +
+                "Order Number: %Order.OrderNumber%<br /><br />" +
+                "%Intesa.TransactionTable%<br /><br />" +
+                "Billing address:<br />" +
+                "%Order.CustomerFullName%<br />" +
+                "%Order.BillingAddress1%<br />" +
+                "%Order.BillingCity% %Order.BillingZipPostalCode%<br />" +
+                "%Order.BillingCountry%<br /><br />" +
+                "Thank you,<br />%Store.Name%</p>",
+            IsActive = true,
+            EmailAccountId = emailAccount.Id
+        });
+    }
+
+    /// <summary>
+    /// Install the plugin
+    /// </summary>
+    /// <returns>A task that represents the asynchronous operation</returns>
+    public override async Task InstallAsync()
+    {
+        //settings
+        var settings = new IntesaPaymentSettings
+        {
+            StoreType = "3d_pay_hosting",
+            TransactionType = IntesaDefaults.TransactionTypes.Auth,
+            HashAlgorithm = IntesaDefaults.HashAlgorithms.Ver2,
+            Language = "en",
+            RefreshTime = 3
+        };
+        await _settingService.SaveSettingAsync(settings);
+
+        //locales (English + the Serbian receipt/status translations for both scripts; the
+        //per-culture overload is a no-op when no language with that culture is installed, so
+        //registering them is always safe)
+        await AddLocaleResourcesAsync();
+
+        //customer notification message template
+        await AddMessageTemplateAsync();
 
         //activate the payment-icons widget
         if (!_widgetSettings.ActiveWidgetSystemNames.Contains(IntesaDefaults.SystemName))
@@ -383,6 +461,22 @@ public class IntesaPaymentProcessor : BasePlugin, IPaymentMethod, IWidgetPlugin
     }
 
     /// <summary>
+    /// Runs on the plugin-update path (triggered by a plugin.json version bump). Registers the
+    /// locale resources and the message template added after the initial install, so stores that
+    /// already had the plugin pick them up; both steps are idempotent.
+    /// </summary>
+    /// <param name="currentVersion">Current version of plugin</param>
+    /// <param name="targetVersion">New version of plugin</param>
+    /// <returns>A task that represents the asynchronous operation</returns>
+    public override async Task UpdateAsync(string currentVersion, string targetVersion)
+    {
+        await AddLocaleResourcesAsync();
+        await AddMessageTemplateAsync();
+
+        await base.UpdateAsync(currentVersion, targetVersion);
+    }
+
+    /// <summary>
     /// Uninstall the plugin
     /// </summary>
     /// <returns>A task that represents the asynchronous operation</returns>
@@ -391,8 +485,15 @@ public class IntesaPaymentProcessor : BasePlugin, IPaymentMethod, IWidgetPlugin
         //settings
         await _settingService.DeleteSettingAsync<IntesaPaymentSettings>();
 
-        //locales (every key registered by the plugin starts with this prefix)
+        //message template
+        var messageTemplates = await _messageTemplateService.GetMessageTemplatesByNameAsync(IntesaDefaults.TransactionStatusChangedCustomerNotification);
+        foreach (var messageTemplate in messageTemplates ?? new List<MessageTemplate>())
+            await _messageTemplateService.DeleteMessageTemplateAsync(messageTemplate);
+
+        //locales (every key registered by the plugin starts with this prefix, except the admin
+        //message-template grid description, which lives outside it and is deleted explicitly)
         await _localizationService.DeleteLocaleResourcesAsync(IntesaDefaults.LocaleResourcesPrefix);
+        await _localizationService.DeleteLocaleResourceAsync($"Admin.ContentManagement.MessageTemplates.Description.{IntesaDefaults.TransactionStatusChangedCustomerNotification}");
 
         //deactivate the payment-icons widget
         if (_widgetSettings.ActiveWidgetSystemNames.Contains(IntesaDefaults.SystemName))
