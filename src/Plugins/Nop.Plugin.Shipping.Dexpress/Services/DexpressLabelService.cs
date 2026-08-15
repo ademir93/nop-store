@@ -252,10 +252,12 @@ public class DexpressLabelService : IDexpressLabelService
                 : Money(order.PaymentStatus == PaymentStatus.Paid ? decimal.Zero : order.OrderTotal);
             var masa = shipment.TotalWeight.HasValue ? Weight(shipment.TotalWeight.Value) : "-";
 
-            //Napomena: show the admin comment unless it is the internal "Dexpress SmID:" marker
-            var note = shipment.AdminComment;
-            if (!string.IsNullOrEmpty(note) && note.StartsWith("Dexpress SmID:", StringComparison.OrdinalIgnoreCase))
-                note = string.Empty;
+            //Napomena: show the admin comment minus the internal bookkeeping lines - the "Dexpress SmID:"
+            //marker and the "D Express status" lines never print, genuine human notes still do
+            var note = string.Join(Environment.NewLine, (shipment.AdminComment ?? string.Empty)
+                .Split(new[] { "\r\n", "\r", "\n" }, StringSplitOptions.RemoveEmptyEntries)
+                .Where(line => !line.Trim().StartsWith("Dexpress SmID:", StringComparison.OrdinalIgnoreCase)
+                    && !line.Trim().StartsWith("D Express status ", StringComparison.OrdinalIgnoreCase)));
 
             var detailsTable = FullWidthTable(2, new[] { 62f, 38f });
 
