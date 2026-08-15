@@ -1,4 +1,5 @@
-﻿using Nop.Core.Domain.Common;
+using Microsoft.AspNetCore.Http;
+using Nop.Core.Domain.Common;
 using Nop.Core.Domain.Orders;
 using Nop.Core.Domain.Shipping;
 using Nop.Core.Events;
@@ -11,14 +12,22 @@ using Nop.Services.Localization;
 using Nop.Services.Messages;
 using Nop.Services.Orders;
 using Nop.Services.Shipping;
-using NUglify.Helpers;
 
 namespace Nop.Plugin.Shipping.Dexpress;
 
-public class EventConsumer : IConsumer<EntityUpdatedEvent<Order>>,
+public class EventConsumer : IConsumer<OrderStatusChangedEvent>,
     IConsumer<EntityInsertedEvent<Address>>,
     IConsumer<EntityUpdatedEvent<Address>>
 {
+    /// <summary>
+    /// HttpContext.Items key that other plugins set to suppress automatic shipment creation for the
+    /// current request. Mirrors IntesaDefaults.SuppressAutoShipmentCreationKey in
+    /// Nop.Plugin.Payments.Intesa - the literal is duplicated on purpose because there is no project
+    /// reference between the plugins (a cross-plugin ProjectReference would duplicate the assembly
+    /// across plugin folders); the two literals must stay in sync.
+    /// </summary>
+    private const string SuppressAutoShipmentCreationKey = "Nop.SuppressAutoShipmentCreation";
+
     private readonly IOrderService _orderService;
     private readonly IProductService _productService;
     private readonly IShipmentService _shipmentService;
@@ -26,6 +35,7 @@ public class EventConsumer : IConsumer<EntityUpdatedEvent<Order>>,
     private readonly INotificationService _notificationService;
     private readonly ILocalizationService _localizationService;
     private readonly IDexpressService _dexpressService;
+    private readonly IHttpContextAccessor _httpContextAccessor;
 
     public EventConsumer(
         IOrderService orderService,
@@ -34,7 +44,8 @@ public class EventConsumer : IConsumer<EntityUpdatedEvent<Order>>,
         IEventPublisher eventPublisher,
         INotificationService notificationService,
         ILocalizationService localizationService,
-        IDexpressService dexpressService
+        IDexpressService dexpressService,
+        IHttpContextAccessor httpContextAccessor
     )
     {
         _orderService = orderService;
@@ -44,25 +55,33 @@ public class EventConsumer : IConsumer<EntityUpdatedEvent<Order>>,
         _notificationService = notificationService;
         _localizationService = localizationService;
         _dexpressService = dexpressService;
+        _httpContextAccessor = httpContextAccessor;
     }
 
-    public async Task HandleEventAsync(EntityUpdatedEvent<Order> eventMessage)
+    public async Task HandleEventAsync(OrderStatusChangedEvent eventMessage)
     {
-        const int ReadyForShipmentStatusId = 20; // status 'Complete or Ready for Shipment' ID
-
-        var order = eventMessage.Entity;
+        var order = eventMessage.Order;
         if (order == null)
             return;
-        
-        var checkOrderDexpress = await _dexpressService.GetDexpressOrderAsync(order.Id);
 
-        if (order.OrderStatusId != ReadyForShipmentStatusId)
+        //only the real Pending -> Processing transition may create a shipment
+        if (eventMessage.PreviousOrderStatus != OrderStatus.Pending)
             return;
+
+        if (order.OrderStatus != OrderStatus.Processing)
+            return;
+
+        //a payment plugin flagged this request as a transient status change - do not auto-create a shipment
+        var items = _httpContextAccessor.HttpContext?.Items;
+        if (items != null && items.TryGetValue(SuppressAutoShipmentCreationKey, out var suppress) && suppress is true)
+            return;
+
+        var checkOrderDexpress = await _dexpressService.GetDexpressOrderAsync(order.Id);
 
         if (checkOrderDexpress?.Id > 0)
             return; // Already processed by Dexpress
 
-        var orderItems = await _orderService.GetOrderItemsAsync(order.Id);
+        var orderItems = await _orderService.GetOrderItemsAsync(order.Id, isShipEnabled: true);
         if (orderItems == null || !orderItems.Any())
             return;
         
@@ -77,18 +96,16 @@ public class EventConsumer : IConsumer<EntityUpdatedEvent<Order>>,
             .ToDictionary(g => g.Key, g => g.ToList());
         
         
-        productsByWarehouse.ForEach(shippments =>
+        foreach (var shippments in productsByWarehouse)
         {
-            _dexpressService.CreateDexpressShipmentAsync(
+            var shipment = await _dexpressService.CreateDexpressShipmentAsync(
                 order,
                 shippments.Key,
                 orderItems.Where(oi => shippments.Value.Any(p => p.Id == oi.ProductId)).ToList(),
                 shippments.Value
-            ).ContinueWith(task =>
-            {
-                _eventPublisher.PublishAsync(new ShipmentCreatedEvent(task.Result));
-            }).Wait();
-        });
+            );
+            await _eventPublisher.PublishAsync(new ShipmentCreatedEvent(shipment));
+        }
         
         await _orderService.InsertOrderNoteAsync(new OrderNote
         {

@@ -200,12 +200,17 @@ public class DexpressService : IDexpressService
         if (shipment.Id <= 0)
             return null;
 
-        var shipmentItems = products.Select(product => new ShipmentItem
+        //one shipment item per order item so the shipment mirrors the order exactly
+        var shipmentItems = orderItems.Select(orderItem =>
         {
-            ShipmentId = shipment.Id,
-            OrderItemId = product.Id,
-            WarehouseId = product.WarehouseId,
-            Quantity = GetQuantityFromOrderItems(orderItems, product.Id)
+            var product = products.FirstOrDefault(p => p.Id == orderItem.ProductId);
+            return new ShipmentItem
+            {
+                ShipmentId = shipment.Id,
+                OrderItemId = orderItem.Id,
+                WarehouseId = product?.WarehouseId ?? warehouseId,
+                Quantity = orderItem.Quantity
+            };
         }).ToList();
 
         foreach (var item in shipmentItems)
@@ -892,19 +897,7 @@ public class DexpressService : IDexpressService
     {
         return await Task.FromResult(orderNotes.Any(note => note.Note.Contains("SentToDexpress")));
     }
-    
-    private int GetQuantityFromOrderItems(List<OrderItem> orderItems, int productId)
-    {
-        var totalQuantity = 0;
-        orderItems.ForEach(orderItem =>
-        {
-            if (orderItem.ProductId == productId)
-                totalQuantity += orderItem.Quantity;
-        });
 
-        return totalQuantity;
-    }
-    
     public async Task<DexpressOrder> PostDexpressOrderAsync(DexpressOrder dexpressOrder)
     {
         await _orderRepository.InsertAsync(dexpressOrder);
