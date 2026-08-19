@@ -30,9 +30,10 @@ public class IntesaPaymentProcessor : BasePlugin, IPaymentMethod, IWidgetPlugin
     //template (Nop.Services.Installation.InstallRequiredData) line-for-line - header, order number/details
     //link/date, billing address, conditional shipping address, %Order.Product(s)% - so the payment email reads
     //like the store's other order emails. Additions: payment status in the intro sentence, "Payment Method"
-    //line and a "Payment Information" section rendering the %Intesa.TransactionTable% token
+    //line, a "Payment Information" section rendering the %Intesa.TransactionTable% token, and the seller's
+    //fiscal identification (%Store.FiscalInfo%) as a footer
     protected static readonly string DefaultTemplateBody =
-        $"<p>{Environment.NewLine}<a href=\"%Store.URL%\">%Store.Name%</a>{Environment.NewLine}<br />{Environment.NewLine}<br />{Environment.NewLine}Hello %Order.CustomerFullName%,{Environment.NewLine}<br />{Environment.NewLine}Thanks for buying from <a href=\"%Store.URL%\">%Store.Name%</a>. The status of your payment is: <strong>%Intesa.StatusName%</strong>. Below is the summary of the order.{Environment.NewLine}<br />{Environment.NewLine}<br />{Environment.NewLine}Order Number: %Order.OrderNumber%{Environment.NewLine}<br />{Environment.NewLine}Order Details: <a target=\"_blank\" href=\"%Order.OrderURLForCustomer%\">%Order.OrderURLForCustomer%</a>{Environment.NewLine}<br />{Environment.NewLine}Date Ordered: %Order.CreatedOn%{Environment.NewLine}<br />{Environment.NewLine}Payment Method: %Order.PaymentMethod%{Environment.NewLine}<br />{Environment.NewLine}<br />{Environment.NewLine}<br />{Environment.NewLine}<br />{Environment.NewLine}Payment Information{Environment.NewLine}<br />{Environment.NewLine}%Intesa.TransactionTable%{Environment.NewLine}<br />{Environment.NewLine}<br />{Environment.NewLine}<br />{Environment.NewLine}<br />{Environment.NewLine}Billing Address{Environment.NewLine}<br />{Environment.NewLine}%Order.BillingFirstName% %Order.BillingLastName%{Environment.NewLine}<br />{Environment.NewLine}%Order.BillingAddress1%{Environment.NewLine}<br />{Environment.NewLine}%Order.BillingAddress2%{Environment.NewLine}<br />{Environment.NewLine}%Order.BillingCity% %Order.BillingZipPostalCode%{Environment.NewLine}<br />{Environment.NewLine}%Order.BillingStateProvince% %Order.BillingCountry%{Environment.NewLine}<br />{Environment.NewLine}<br />{Environment.NewLine}<br />{Environment.NewLine}<br />{Environment.NewLine}%if (%Order.Shippable%) Shipping Address{Environment.NewLine}<br />{Environment.NewLine}%Order.ShippingFirstName% %Order.ShippingLastName%{Environment.NewLine}<br />{Environment.NewLine}%Order.ShippingAddress1%{Environment.NewLine}<br />{Environment.NewLine}%Order.ShippingAddress2%{Environment.NewLine}<br />{Environment.NewLine}%Order.ShippingCity% %Order.ShippingZipPostalCode%{Environment.NewLine}<br />{Environment.NewLine}%Order.ShippingStateProvince% %Order.ShippingCountry%{Environment.NewLine}<br />{Environment.NewLine}<br />{Environment.NewLine}Shipping Method: %Order.ShippingMethod%{Environment.NewLine}<br />{Environment.NewLine}<br />{Environment.NewLine} endif% %Order.Product(s)%{Environment.NewLine}</p>{Environment.NewLine}";
+        $"<p>{Environment.NewLine}<a href=\"%Store.URL%\">%Store.Name%</a>{Environment.NewLine}<br />{Environment.NewLine}<br />{Environment.NewLine}Hello %Order.CustomerFullName%,{Environment.NewLine}<br />{Environment.NewLine}Thanks for buying from <a href=\"%Store.URL%\">%Store.Name%</a>. The status of your payment is: <strong>%Intesa.StatusName%</strong>. Below is the summary of the order.{Environment.NewLine}<br />{Environment.NewLine}<br />{Environment.NewLine}Order Number: %Order.OrderNumber%{Environment.NewLine}<br />{Environment.NewLine}Order Details: <a target=\"_blank\" href=\"%Order.OrderURLForCustomer%\">%Order.OrderURLForCustomer%</a>{Environment.NewLine}<br />{Environment.NewLine}Date Ordered: %Order.CreatedOn%{Environment.NewLine}<br />{Environment.NewLine}Payment Method: %Order.PaymentMethod%{Environment.NewLine}<br />{Environment.NewLine}<br />{Environment.NewLine}<br />{Environment.NewLine}<br />{Environment.NewLine}Payment Information{Environment.NewLine}<br />{Environment.NewLine}%Intesa.TransactionTable%{Environment.NewLine}<br />{Environment.NewLine}<br />{Environment.NewLine}<br />{Environment.NewLine}<br />{Environment.NewLine}Billing Address{Environment.NewLine}<br />{Environment.NewLine}%Order.BillingFirstName% %Order.BillingLastName%{Environment.NewLine}<br />{Environment.NewLine}%Order.BillingAddress1%{Environment.NewLine}<br />{Environment.NewLine}%Order.BillingAddress2%{Environment.NewLine}<br />{Environment.NewLine}%Order.BillingCity% %Order.BillingZipPostalCode%{Environment.NewLine}<br />{Environment.NewLine}%Order.BillingStateProvince% %Order.BillingCountry%{Environment.NewLine}<br />{Environment.NewLine}<br />{Environment.NewLine}<br />{Environment.NewLine}<br />{Environment.NewLine}%if (%Order.Shippable%) Shipping Address{Environment.NewLine}<br />{Environment.NewLine}%Order.ShippingFirstName% %Order.ShippingLastName%{Environment.NewLine}<br />{Environment.NewLine}%Order.ShippingAddress1%{Environment.NewLine}<br />{Environment.NewLine}%Order.ShippingAddress2%{Environment.NewLine}<br />{Environment.NewLine}%Order.ShippingCity% %Order.ShippingZipPostalCode%{Environment.NewLine}<br />{Environment.NewLine}%Order.ShippingStateProvince% %Order.ShippingCountry%{Environment.NewLine}<br />{Environment.NewLine}<br />{Environment.NewLine}Shipping Method: %Order.ShippingMethod%{Environment.NewLine}<br />{Environment.NewLine}<br />{Environment.NewLine} endif% %Order.Product(s)%{Environment.NewLine}<br />{Environment.NewLine}<br />{Environment.NewLine}%Store.FiscalInfo%{Environment.NewLine}</p>{Environment.NewLine}";
 
     //body seeded by plugin versions <= 1.02. Kept only so AddMessageTemplateAsync can recognise an
     //untouched legacy template and migrate it to DefaultTemplateBody; do not change this string
@@ -49,9 +50,21 @@ public class IntesaPaymentProcessor : BasePlugin, IPaymentMethod, IWidgetPlugin
         "%Order.BillingCountry%<br /><br />" +
         "Thank you,<br />%Store.Name%</p>";
 
+    //body seeded by plugin version 1.03. Kept only so AddMessageTemplateAsync can recognise an
+    //untouched 1.03 template and migrate it to DefaultTemplateBody; do not change this string
+    protected static readonly string LegacyTemplateBodyV103 =
+        $"<p>{Environment.NewLine}<a href=\"%Store.URL%\">%Store.Name%</a>{Environment.NewLine}<br />{Environment.NewLine}<br />{Environment.NewLine}Hello %Order.CustomerFullName%,{Environment.NewLine}<br />{Environment.NewLine}Thanks for buying from <a href=\"%Store.URL%\">%Store.Name%</a>. The status of your payment is: <strong>%Intesa.StatusName%</strong>. Below is the summary of the order.{Environment.NewLine}<br />{Environment.NewLine}<br />{Environment.NewLine}Order Number: %Order.OrderNumber%{Environment.NewLine}<br />{Environment.NewLine}Order Details: <a target=\"_blank\" href=\"%Order.OrderURLForCustomer%\">%Order.OrderURLForCustomer%</a>{Environment.NewLine}<br />{Environment.NewLine}Date Ordered: %Order.CreatedOn%{Environment.NewLine}<br />{Environment.NewLine}Payment Method: %Order.PaymentMethod%{Environment.NewLine}<br />{Environment.NewLine}<br />{Environment.NewLine}<br />{Environment.NewLine}<br />{Environment.NewLine}Payment Information{Environment.NewLine}<br />{Environment.NewLine}%Intesa.TransactionTable%{Environment.NewLine}<br />{Environment.NewLine}<br />{Environment.NewLine}<br />{Environment.NewLine}<br />{Environment.NewLine}Billing Address{Environment.NewLine}<br />{Environment.NewLine}%Order.BillingFirstName% %Order.BillingLastName%{Environment.NewLine}<br />{Environment.NewLine}%Order.BillingAddress1%{Environment.NewLine}<br />{Environment.NewLine}%Order.BillingAddress2%{Environment.NewLine}<br />{Environment.NewLine}%Order.BillingCity% %Order.BillingZipPostalCode%{Environment.NewLine}<br />{Environment.NewLine}%Order.BillingStateProvince% %Order.BillingCountry%{Environment.NewLine}<br />{Environment.NewLine}<br />{Environment.NewLine}<br />{Environment.NewLine}<br />{Environment.NewLine}%if (%Order.Shippable%) Shipping Address{Environment.NewLine}<br />{Environment.NewLine}%Order.ShippingFirstName% %Order.ShippingLastName%{Environment.NewLine}<br />{Environment.NewLine}%Order.ShippingAddress1%{Environment.NewLine}<br />{Environment.NewLine}%Order.ShippingAddress2%{Environment.NewLine}<br />{Environment.NewLine}%Order.ShippingCity% %Order.ShippingZipPostalCode%{Environment.NewLine}<br />{Environment.NewLine}%Order.ShippingStateProvince% %Order.ShippingCountry%{Environment.NewLine}<br />{Environment.NewLine}<br />{Environment.NewLine}Shipping Method: %Order.ShippingMethod%{Environment.NewLine}<br />{Environment.NewLine}<br />{Environment.NewLine} endif% %Order.Product(s)%{Environment.NewLine}</p>{Environment.NewLine}";
+
+    //every body this plugin has ever seeded. A template whose body still matches one of them
+    //byte-for-byte was never edited by the merchant, so it is safe to replace with the current
+    //default; anything else is a customization and is left untouched. Declared after the constants
+    //it reads - static field initializers run in textual order
+    protected static readonly string[] PreviousTemplateBodies = { LegacyTemplateBody, LegacyTemplateBodyV103 };
+
     protected readonly EmailAccountSettings _emailAccountSettings;
     protected readonly IEmailAccountService _emailAccountService;
     protected readonly IHttpContextAccessor _httpContextAccessor;
+    protected readonly ILanguageService _languageService;
     protected readonly ILocalizationService _localizationService;
     protected readonly IMessageTemplateService _messageTemplateService;
     protected readonly IntesaPaymentSettings _intesaPaymentSettings;
@@ -68,6 +81,7 @@ public class IntesaPaymentProcessor : BasePlugin, IPaymentMethod, IWidgetPlugin
     public IntesaPaymentProcessor(EmailAccountSettings emailAccountSettings,
         IEmailAccountService emailAccountService,
         IHttpContextAccessor httpContextAccessor,
+        ILanguageService languageService,
         ILocalizationService localizationService,
         IMessageTemplateService messageTemplateService,
         IntesaPaymentSettings intesaPaymentSettings,
@@ -80,6 +94,7 @@ public class IntesaPaymentProcessor : BasePlugin, IPaymentMethod, IWidgetPlugin
         _emailAccountSettings = emailAccountSettings;
         _emailAccountService = emailAccountService;
         _httpContextAccessor = httpContextAccessor;
+        _languageService = languageService;
         _localizationService = localizationService;
         _messageTemplateService = messageTemplateService;
         _intesaPaymentSettings = intesaPaymentSettings;
@@ -299,7 +314,11 @@ public class IntesaPaymentProcessor : BasePlugin, IPaymentMethod, IWidgetPlugin
     /// </returns>
     public Task<IList<string>> GetWidgetZonesAsync()
     {
-        return Task.FromResult<IList<string>>(new List<string> { PublicWidgetZones.Footer });
+        return Task.FromResult<IList<string>>(new List<string>
+        {
+            PublicWidgetZones.Footer,
+            AdminWidgetZones.StoreDetailsTop
+        });
     }
 
     /// <summary>
@@ -309,6 +328,11 @@ public class IntesaPaymentProcessor : BasePlugin, IPaymentMethod, IWidgetPlugin
     /// <returns>View component type</returns>
     public Type GetWidgetViewComponent(string widgetZone)
     {
+        //the admin store-details zone gets the PIB/registration-number fields;
+        //the public footer keeps the payment icons
+        if (widgetZone == AdminWidgetZones.StoreDetailsTop)
+            return typeof(StoreFiscalInfoViewComponent);
+
         return typeof(PaymentIconsViewComponent);
     }
 
@@ -350,6 +374,13 @@ public class IntesaPaymentProcessor : BasePlugin, IPaymentMethod, IWidgetPlugin
             ["Plugins.Payments.Intesa.Fields.AdditionalFee.Hint"] = "The additional fee charged to the customer when using this payment method.",
             ["Plugins.Payments.Intesa.Fields.AdditionalFeePercentage"] = "Additional fee. Use percentage",
             ["Plugins.Payments.Intesa.Fields.AdditionalFeePercentage.Hint"] = "Determines whether to apply a percentage additional fee to the order total. If not enabled, a fixed value is used.",
+            ["Plugins.Payments.Intesa.Fields.CompanyPib"] = "PIB",
+            ["Plugins.Payments.Intesa.Fields.CompanyPib.Hint"] = "Tax identification number (PIB) of the company that owns this store.",
+            ["Plugins.Payments.Intesa.Fields.CompanyRegistrationNumber"] = "Company registration number",
+            ["Plugins.Payments.Intesa.Fields.CompanyRegistrationNumber.Hint"] = "Company registration number (matični broj) as recorded in the business register.",
+            //labels of the %Store.FiscalInfo% block rendered into the customer notification
+            ["Plugins.Payments.Intesa.Email.CompanyPib"] = "PIB",
+            ["Plugins.Payments.Intesa.Email.CompanyRegistrationNumber"] = "Company registration number",
             ["Plugins.Payments.Intesa.PaymentMethodDescription"] = "You will be redirected to the Banca Intesa payment page to complete the payment",
             ["Plugins.Payments.Intesa.PaymentInfo.Description"] = "After confirming the order you will be redirected to the secure Banca Intesa payment page to enter your card details.",
             ["Plugins.Payments.Intesa.Redirect.Title"] = "Redirecting to the bank...",
@@ -410,6 +441,25 @@ public class IntesaPaymentProcessor : BasePlugin, IPaymentMethod, IWidgetPlugin
         foreach (var culture in new[] { "sr-Latn-RS", "sr-Cyrl-RS" })
             foreach (var (resourceName, resourceValue) in serbianResources)
                 await _localizationService.AddOrUpdateLocaleResourceAsync(resourceName, resourceValue, culture);
+
+        //Serbian translations of the store fiscal values - the admin store-details field names and
+        //the labels of the %Store.FiscalInfo% email block. Registered
+        //per installed language whose culture starts with "sr" - more robust than the hardcoded
+        //culture list above, since it also covers e.g. a plain "sr-Latn" language
+        var serbianFiscalResources = new Dictionary<string, string>
+        {
+            ["Plugins.Payments.Intesa.Fields.CompanyPib"] = "PIB",
+            ["Plugins.Payments.Intesa.Fields.CompanyPib.Hint"] = "Poreski identifikacioni broj (PIB) firme koja je vlasnik ove prodavnice.",
+            ["Plugins.Payments.Intesa.Fields.CompanyRegistrationNumber"] = "Matični broj",
+            ["Plugins.Payments.Intesa.Fields.CompanyRegistrationNumber.Hint"] = "Matični broj firme kako je upisan u registar privrednih subjekata.",
+            ["Plugins.Payments.Intesa.Email.CompanyPib"] = "PIB",
+            ["Plugins.Payments.Intesa.Email.CompanyRegistrationNumber"] = "Matični broj"
+        };
+        foreach (var language in await _languageService.GetAllLanguagesAsync(showHidden: true))
+        {
+            if (language.LanguageCulture?.StartsWith("sr", StringComparison.InvariantCultureIgnoreCase) ?? false)
+                await _localizationService.AddOrUpdateLocaleResourceAsync(serbianFiscalResources, language.Id);
+        }
     }
 
     /// <summary>
@@ -426,12 +476,13 @@ public class IntesaPaymentProcessor : BasePlugin, IPaymentMethod, IWidgetPlugin
         var existingTemplates = await _messageTemplateService.GetMessageTemplatesByNameAsync(IntesaDefaults.TransactionStatusChangedCustomerNotification);
         if (existingTemplates?.Any() ?? false)
         {
-            //migration: templates seeded by earlier plugin versions carry the short legacy body. If the
-            //merchant never edited it (body still byte-equal to the legacy default) it is upgraded to the
-            //current default; any customized template is left untouched so an owner's edits survive updates
+            //migration: templates seeded by earlier plugin versions carry an older body. If the merchant
+            //never edited it (body still byte-equal to one of the previously seeded defaults) it is
+            //upgraded to the current default; any customized template is left untouched so an owner's
+            //edits survive updates
             foreach (var existingTemplate in existingTemplates)
             {
-                if (!string.Equals(existingTemplate.Body, LegacyTemplateBody, StringComparison.Ordinal))
+                if (!PreviousTemplateBodies.Contains(existingTemplate.Body, StringComparer.Ordinal))
                     continue;
 
                 existingTemplate.Subject = DefaultTemplateSubject;

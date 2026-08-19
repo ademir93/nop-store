@@ -92,6 +92,18 @@ public static class IntesaDefaults
     public const string SuppressAutoShipmentCreationKey = "Nop.SuppressAutoShipmentCreation";
 
     /// <summary>
+    /// Gets the generic attribute key (stored against the Store entity) holding the company tax
+    /// identification number (PIB) edited on the admin store details page
+    /// </summary>
+    public const string CompanyPibAttribute = "CompanyPib";
+
+    /// <summary>
+    /// Gets the generic attribute key (stored against the Store entity) holding the company
+    /// registration number (matični broj) edited on the admin store details page
+    /// </summary>
+    public const string CompanyRegistrationNumberAttribute = "CompanyRegistrationNumber";
+
+    /// <summary>
     /// NestPay wire-level field names (request and response)
     /// </summary>
     public static class Fields

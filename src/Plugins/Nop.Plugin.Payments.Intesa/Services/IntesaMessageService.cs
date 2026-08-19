@@ -4,6 +4,7 @@ using Nop.Core;
 using Nop.Core.Domain.Common;
 using Nop.Core.Domain.Messages;
 using Nop.Core.Domain.Orders;
+using Nop.Core.Domain.Stores;
 using Nop.Core.Events;
 using Nop.Plugin.Payments.Intesa.Domain;
 using Nop.Services.Affiliates;
@@ -25,6 +26,14 @@ namespace Nop.Plugin.Payments.Intesa.Services;
 /// </summary>
 public class IntesaMessageService : WorkflowMessageService
 {
+    #region Fields
+
+    //not a base-class dependency: the store fiscal values live as generic attributes against the
+    //Store entity (written by the admin store-details widget), so this service reads them itself
+    protected readonly IGenericAttributeService _genericAttributeService;
+
+    #endregion
+
     #region Ctor
 
     public IntesaMessageService(CommonSettings commonSettings,
@@ -34,6 +43,7 @@ public class IntesaMessageService : WorkflowMessageService
         ICustomerService customerService,
         IEmailAccountService emailAccountService,
         IEventPublisher eventPublisher,
+        IGenericAttributeService genericAttributeService,
         ILanguageService languageService,
         ILocalizationService localizationService,
         IMessageTemplateService messageTemplateService,
@@ -64,6 +74,7 @@ public class IntesaMessageService : WorkflowMessageService
             tokenizer,
             messagesSettings)
     {
+        _genericAttributeService = genericAttributeService;
     }
 
     #endregion
@@ -132,6 +143,58 @@ public class IntesaMessageService : WorkflowMessageService
         table.AppendLine("</table>");
 
         return table.ToString();
+    }
+
+    /// <summary>
+    /// Renders the store's fiscal identification (PIB and company registration number) as a small
+    /// inline-styled HTML block, one labelled line per value that is actually recorded. Returns an
+    /// empty string when neither is set, so a template carrying the token stays clean until the
+    /// merchant fills the fields in. Inline styles only: email clients ignore stylesheets.
+    /// </summary>
+    /// <param name="pib">The tax identification number recorded on the store, if any</param>
+    /// <param name="registrationNumber">The company registration number recorded on the store, if any</param>
+    /// <param name="languageId">Language identifier the labels are resolved in</param>
+    /// <returns>
+    /// A task that represents the asynchronous operation
+    /// The task result contains the HTML block markup, or an empty string
+    /// </returns>
+    protected virtual async Task<string> BuildStoreFiscalInfoAsync(string pib, string registrationNumber, int languageId)
+    {
+        if (string.IsNullOrWhiteSpace(pib) && string.IsNullOrWhiteSpace(registrationNumber))
+            return string.Empty;
+
+        //resolved with the message language so the labels follow the language the rest of the email
+        //is rendered in; the defaults keep the block usable even when a resource is missing
+        async Task<string> resourceAsync(string keySuffix, string defaultValue) =>
+            await _localizationService.GetResourceAsync($"{IntesaDefaults.LocaleResourcesPrefix}.Email.{keySuffix}", languageId, false, defaultValue, true);
+
+        var lines = new List<string>();
+        if (!string.IsNullOrWhiteSpace(pib))
+            lines.Add($"{WebUtility.HtmlEncode(await resourceAsync("CompanyPib", "PIB"))}: {WebUtility.HtmlEncode(pib.Trim())}");
+        if (!string.IsNullOrWhiteSpace(registrationNumber))
+            lines.Add($"{WebUtility.HtmlEncode(await resourceAsync("CompanyRegistrationNumber", "Company registration number"))}: {WebUtility.HtmlEncode(registrationNumber.Trim())}");
+
+        return $"<div style=\"color:#666666;font-size:12px;line-height:18px;\">{string.Join("<br />", lines)}</div>";
+    }
+
+    /// <summary>
+    /// Adds the store fiscal tokens: the two raw values, for a merchant who wants to place them
+    /// by hand, plus the ready-made block the seeded template uses. Named under the "Store."
+    /// prefix because they describe the merchant, next to core's %Store.CompanyVat%.
+    /// </summary>
+    /// <param name="tokens">The token list to fill</param>
+    /// <param name="store">The store the notification is sent for</param>
+    /// <param name="languageId">Language identifier the localized labels are resolved in</param>
+    /// <returns>A task that represents the asynchronous operation</returns>
+    protected virtual async Task AddStoreFiscalTokensAsync(IList<Token> tokens, Store store, int languageId)
+    {
+        var pib = await _genericAttributeService.GetAttributeAsync<string>(store, IntesaDefaults.CompanyPibAttribute);
+        var registrationNumber = await _genericAttributeService.GetAttributeAsync<string>(store, IntesaDefaults.CompanyRegistrationNumberAttribute);
+
+        tokens.Add(new Token("Store.CompanyPib", pib));
+        tokens.Add(new Token("Store.CompanyRegistrationNumber", registrationNumber));
+        //never HTML-encoded: the token IS markup (its values are encoded while building it)
+        tokens.Add(new Token("Store.FiscalInfo", await BuildStoreFiscalInfoAsync(pib, registrationNumber, languageId), true));
     }
 
     /// <summary>
@@ -230,6 +293,7 @@ public class IntesaMessageService : WorkflowMessageService
 
             var tokens = new List<Token>(commonTokens);
             await _messageTokenProvider.AddStoreTokensAsync(tokens, store, emailAccount, languageId);
+            await AddStoreFiscalTokensAsync(tokens, store, languageId);
 
             //event notification
             await _eventPublisher.MessageTokensAddedAsync(messageTemplate, tokens);
