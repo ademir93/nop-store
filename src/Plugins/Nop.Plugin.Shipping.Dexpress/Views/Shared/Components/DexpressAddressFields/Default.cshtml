@@ -119,6 +119,11 @@
             //rebuilt, so its name/id and the jQuery validation already bound to it survive intact
             $address1Row.insertAfter($streets.closest('.inputs'));
 
+            //ZipPostalCode is filled from the cascade (municipality PttNo), so keep it with the
+            //rest of the Dexpress fields: move its core row directly under Street No. Same
+            //move-not-rebuild approach as above, so name/id/validation stay bound
+            $zipPostalCode.closest('.inputs').insertAfter($address1Row);
+
             @if (!Model.StreetAddress2Required)
             {
                 <text>coreField('@Html.Id("Address2")').closest('.inputs').hide();</text>

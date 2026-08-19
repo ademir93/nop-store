@@ -9,6 +9,7 @@ using Nop.Core;
 using Nop.Core.Domain.Catalog;
 using Nop.Core.Domain.Common;
 using Nop.Core.Domain.Orders;
+using Nop.Core.Domain.Payments;
 using Nop.Core.Domain.Shipping;
 using Nop.Data;
 using Nop.Plugin.Shipping.Dexpress.Domain;
@@ -38,6 +39,7 @@ public class DexpressService : IDexpressService
     private readonly ICustomerService _customerService;
     private readonly IAddressService _addressService;
     private readonly IOrderService _orderService;
+    private readonly IOrderProcessingService _orderProcessingService;
     private readonly DexpressMessageService _dexpressMessageService;
     private readonly IHttpContextAccessor _httpContextAccessor;
 
@@ -64,6 +66,7 @@ public class DexpressService : IDexpressService
         ICustomerService customerService,
         IAddressService addressService,
         IOrderService orderService,
+        IOrderProcessingService orderProcessingService,
         DexpressMessageService dexpressMessageService,
         IHttpContextAccessor httpContextAccessor
         )
@@ -82,6 +85,7 @@ public class DexpressService : IDexpressService
         _customerService = customerService;
         _addressService = addressService;
         _orderService = orderService;
+        _orderProcessingService = orderProcessingService;
         _dexpressMessageService = dexpressMessageService;
         _httpContextAccessor = httpContextAccessor;
 
@@ -636,29 +640,19 @@ public class DexpressService : IDexpressService
     }
 
     /// <summary>
-    /// Interprets an already-stored notify event and, when it is one the customer cares about,
-    /// emails them the new shipment status. Runs AFTER the verbatim insert on purpose so that a
-    /// failure here can never cost D Express its "OK" reply.
+    /// Interprets an already-stored notify event: keeps the local shipment in step with the carrier
+    /// (shipped/delivered), records the latest status for staff and, when the event is one the customer
+    /// cares about and notifications are enabled, emails them the new shipment status. Runs AFTER the
+    /// verbatim insert on purpose so that a failure here can never cost D Express its "OK" reply.
     /// </summary>
     public virtual async Task ProcessNotifyEventAsync(DexpressNotifyEvent notifyEvent)
     {
         if (notifyEvent == null)
             return;
 
-        //the feature is off: leave the event unprocessed so it can still be picked up if it is turned on
-        if (!_dexpressSettings.NotifyCustomerOnStatusChange)
-            return;
-
         //an unknown/unparseable code was still evaluated - mark it processed so it is not retried forever
         if (!DexpressStatusCodes.TryParse(notifyEvent.Code, out var statusCode))
         {
-            await MarkNotifyEventProcessedAsync(notifyEvent);
-            return;
-        }
-
-        if (!GetCustomerNotifyStatusCodes().Contains(statusCode))
-        {
-            //a known but deliberately non-notifiable status: evaluated, nothing to send
             await MarkNotifyEventProcessedAsync(notifyEvent);
             return;
         }
@@ -676,15 +670,24 @@ public class DexpressService : IDexpressService
             //so keeping it pending allows a later reconciliation to pick it up
             return;
 
-        var customer = await _customerService.GetCustomerByIdAsync(order.CustomerId);
-        var languageId = customer?.LanguageId ?? 0;
+        //the shipment transition and the status comment are back-office bookkeeping, so they run
+        //regardless of the customer notification settings - those gate the email only
+        var shipment = await ApplyShipmentStatusAsync(order, notifyEvent, statusCode);
+        if (shipment != null)
+            await UpdateShipmentStatusCommentAsync(shipment, notifyEvent, statusCode);
 
-        //the customer-facing label is resolved inside the message service, after it has corrected the
-        //language against the store - see SendShipmentStatusChangedCustomerNotificationAsync
-        await _dexpressMessageService.SendShipmentStatusChangedCustomerNotificationAsync(
-            order, notifyEvent, statusCode, languageId);
+        if (_dexpressSettings.NotifyCustomerOnStatusChange && GetCustomerNotifyStatusCodes().Contains(statusCode))
+        {
+            var customer = await _customerService.GetCustomerByIdAsync(order.CustomerId);
+            var languageId = customer?.LanguageId ?? 0;
 
-        //audit trail so the shop owner can see what the customer was told, and when. The English name is
+            //the customer-facing label is resolved inside the message service, after it has corrected the
+            //language against the store - see SendShipmentStatusChangedCustomerNotificationAsync
+            await _dexpressMessageService.SendShipmentStatusChangedCustomerNotificationAsync(
+                order, notifyEvent, statusCode, languageId);
+        }
+
+        //audit trail of every status the carrier reported, kept whether or not an email went out. The English name is
         //used verbatim here on purpose: an order note is read by store staff, not by the customer, so it
         //should not follow the customer's language - and a stable English wording keeps notes greppable
         var noteStatusName = DexpressStatusCodes.EnglishNames.TryGetValue(statusCode, out var englishName)
@@ -709,11 +712,10 @@ public class DexpressService : IDexpressService
     /// </returns>
     public virtual async Task<int> ReconcileUnprocessedNotifyEventsAsync(int maxEvents = 200)
     {
-        //never sweep while the feature is off: flipping the setting on must not blast the whole backlog
-        //of events collected while it was off out to customers as a surprise batch of emails
-        if (!_dexpressSettings.NotifyCustomerOnStatusChange)
-            return 0;
-
+        //the sweep runs even when customer notifications are off: shipment transitions and the admin
+        //comment are back-office bookkeeping that must catch up regardless. ProcessNotifyEventAsync
+        //applies the email gate itself, so flipping the setting on can no longer blast the backlog out
+        //as a surprise batch - by then those events have long been processed and marked
         var events = await _notifyEventRepository.Table
             .Where(e => !e.Processed)
             .OrderBy(e => e.Id)
@@ -792,11 +794,15 @@ public class DexpressService : IDexpressService
     {
         if (!string.IsNullOrWhiteSpace(notifyEvent.NID))
         {
-            //the extra RID match is defensive: the D Express documentation does not state whether nID is
+            //Code is part of the match because two events carrying DIFFERENT statuses are never re-sends of
+            //one another, whatever their nID: a genuine re-send repeats the status it failed to deliver.
+            //Without it, "picked up" (3) silently swallows the "delivered" (1) that follows it whenever the
+            //carrier reuses an nID - the status would be marked processed and never applied to the order.
+            //The extra RID match is defensive: the D Express documentation does not state whether nID is
             //globally unique or only a per-shipment counter, so without it an nID collision between two
             //different shipments could suppress a genuine notification
             var query = _notifyEventRepository.Table
-                .Where(e => e.NID == notifyEvent.NID && e.Processed && e.Id != notifyEvent.Id);
+                .Where(e => e.NID == notifyEvent.NID && e.Code == notifyEvent.Code && e.Processed && e.Id != notifyEvent.Id);
 
             var rid = notifyEvent.RID;
             if (!string.IsNullOrWhiteSpace(rid))
@@ -828,6 +834,141 @@ public class DexpressService : IDexpressService
         return int.TryParse(reference, NumberStyles.Integer, CultureInfo.InvariantCulture, out var orderId)
             ? await _orderService.GetOrderByIdAsync(orderId)
             : null;
+    }
+
+    /// <summary>
+    /// Resolves the shipment behind a notify event and, for the pickup (3) and delivered (1) codes,
+    /// transitions it through the core order pipeline. Every other code is a no-op transition-wise.
+    /// A failure here is logged and swallowed: the notify flow must never bubble an exception, so that
+    /// api/Notify can still answer "OK" to D Express.
+    /// </summary>
+    /// <returns>
+    /// A task that represents the asynchronous operation
+    /// The task result contains the resolved shipment, or null when none could be matched
+    /// </returns>
+    private async Task<Shipment> ApplyShipmentStatusAsync(Order order, DexpressNotifyEvent notifyEvent, int statusCode)
+    {
+        Shipment shipment = null;
+        try
+        {
+            var shipments = await _shipmentService.GetShipmentsByOrderIdAsync(order.Id);
+
+            //prefer the shipment carrying the event's package code as its tracking number; an order is
+            //normally a single Dexpress shipment, so a lone shipment is a safe fallback when cc is blank
+            if (!string.IsNullOrWhiteSpace(notifyEvent.Cc))
+                shipment = shipments.FirstOrDefault(s => string.Equals(s.TrackingNumber, notifyEvent.Cc, StringComparison.OrdinalIgnoreCase));
+            if (shipment == null && shipments.Count == 1)
+                shipment = shipments[0];
+
+            if (shipment == null)
+            {
+                await _logger.WarningAsync(
+                    $"Dexpress notify event could not be matched to a shipment of order {order.Id} (cc={notifyEvent.Cc})");
+                return null;
+            }
+
+            //notifyCustomer is always false: the plugin sends its own branded customer email through
+            //DexpressMessageService, so letting core also email would double-notify the customer.
+            //All transitions are guarded because D Express re-sends events
+            switch (statusCode)
+            {
+                //code 3: picked up by courier
+                case 3:
+                    if (shipment.ShippedDateUtc.HasValue)
+                        break;
+
+                    if (order.PickupInStore)
+                        await _orderProcessingService.ReadyForPickupAsync(shipment, false);
+                    else
+                        await _orderProcessingService.ShipAsync(shipment, false);
+                    break;
+
+                //code 1: delivered
+                case 1:
+                    if (shipment.DeliveryDateUtc.HasValue)
+                        break;
+
+                    //a delivered notice can arrive without the pickup notice when a webhook is missed,
+                    //so mark the shipment shipped first to satisfy the core "not shipped yet" guard
+                    if (!order.PickupInStore && !shipment.ShippedDateUtc.HasValue)
+                        await _orderProcessingService.ShipAsync(shipment, false);
+
+                    await _orderProcessingService.DeliverAsync(shipment, false);
+
+                    await MarkDeliveredOrderPaidAsync(order.Id);
+                    break;
+            }
+        }
+        catch (Exception ex)
+        {
+            await _logger.ErrorAsync(
+                $"Dexpress shipment status transition failed for order {order.Id} (code={statusCode}): {ex.Message}", ex);
+        }
+
+        return shipment;
+    }
+
+    /// <summary>
+    /// Marks a just-delivered order as paid so it can reach Complete. Core only completes an order whose
+    /// PaymentStatus is Paid (see CheckAndSaveOrderStatusAsync), and with cash on delivery the courier
+    /// collects the money at the door - so delivery IS the payment. MarkOrderAsPaidAsync runs
+    /// CheckOrderStatusAsync itself, which is what actually moves the order to Complete.
+    /// </summary>
+    /// <param name="orderId">Identifier of the delivered order</param>
+    /// <returns>A task that represents the asynchronous operation</returns>
+    private async Task MarkDeliveredOrderPaidAsync(int orderId)
+    {
+        //deliberately re-read the order: DeliverAsync loaded and updated its own instance, so the one we
+        //were handed is stale and writing it back would undo the shipping status core just set
+        var order = await _orderService.GetOrderByIdAsync(orderId);
+        if (order == null)
+            return;
+
+        //already paid - DeliverAsync's own CheckOrderStatusAsync has completed the order
+        if (order.PaymentStatus == PaymentStatus.Paid)
+            return;
+
+        //cancelled, refunded or voided: the money is settled elsewhere and MarkOrderAsPaidAsync would throw
+        if (!_orderProcessingService.CanMarkOrderAsPaid(order))
+        {
+            await _logger.WarningAsync(
+                $"Dexpress delivery could not mark order {order.Id} as paid (order status {order.OrderStatus}, payment status {order.PaymentStatus})");
+            return;
+        }
+
+        await _orderProcessingService.MarkOrderAsPaidAsync(order);
+    }
+
+    /// <summary>
+    /// Records the latest D Express status on the shipment's AdminComment, keeping the first-line
+    /// "Dexpress SmID:" marker (label suppression depends on it) and any human-typed note intact.
+    /// Only the latest status line is kept - the order notes already carry the full history.
+    /// </summary>
+    private async Task UpdateShipmentStatusCommentAsync(Shipment shipment, DexpressNotifyEvent notifyEvent, int statusCode)
+    {
+        //same convention as the order note: the English name is staff-facing, stable and greppable
+        var statusName = DexpressStatusCodes.EnglishNames.TryGetValue(statusCode, out var englishName)
+            ? englishName
+            : statusCode.ToString(CultureInfo.InvariantCulture);
+
+        //prefer the carrier's own raw timestamp; fall back to when we received the event
+        var timestamp = !string.IsNullOrWhiteSpace(notifyEvent.Dt)
+            ? notifyEvent.Dt
+            : notifyEvent.CreatedOnUtc.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+
+        var lines = (shipment.AdminComment ?? string.Empty)
+            .Split(new[] { "\r\n", "\r", "\n" }, StringSplitOptions.RemoveEmptyEntries)
+            .Where(line => !line.StartsWith("D Express status ", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        lines.Add($"D Express status {statusCode}: {statusName} ({timestamp})");
+
+        var comment = string.Join(Environment.NewLine, lines);
+        if (string.Equals(comment, shipment.AdminComment, StringComparison.Ordinal))
+            return;
+
+        shipment.AdminComment = comment;
+        await _shipmentService.UpdateShipmentAsync(shipment);
     }
 
     private async Task MarkNotifyEventProcessedAsync(DexpressNotifyEvent notifyEvent)
