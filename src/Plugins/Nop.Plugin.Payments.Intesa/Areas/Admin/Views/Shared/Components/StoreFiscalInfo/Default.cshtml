@@ -1,0 +1,41 @@
+@model Nop.Plugin.Payments.Intesa.Models.StoreFiscalInfoModel
+
+@*The "admin_store_details_top" zone renders BETWEEN the page's cards (there is no widget zone
+  inside the "Store info" card itself), so the fields are rendered into a hidden wrapper here
+  and then moved right after the core CompanyVat row by the script below. The markup of each
+  row copies the core CompanyVat block one-to-one, including the "advanced-setting" class, so
+  the new fields follow the same basic/advanced visibility as their neighbours.*@
+<div id="intesa-store-fiscal-info" style="display: none;">
+    <div class="form-group row advanced-setting">
+        <div class="col-md-3">
+            <nop-label asp-for="Pib" />
+        </div>
+        <div class="col-md-9">
+            <nop-editor asp-for="Pib" />
+            <span asp-validation-for="Pib"></span>
+        </div>
+    </div>
+    <div class="form-group row advanced-setting">
+        <div class="col-md-3">
+            <nop-label asp-for="CompanyRegistrationNumber" />
+        </div>
+        <div class="col-md-9">
+            <nop-editor asp-for="CompanyRegistrationNumber" />
+            <span asp-validation-for="CompanyRegistrationNumber"></span>
+        </div>
+    </div>
+</div>
+
+<script>
+    $(function() {
+        //visibility is left entirely to the "advanced-setting" class, which the admin theme
+        //drives from the body's basic-/advanced-settings-mode class with an !important rule.
+        //Do not show/hide the rows from here - an inline style would survive a later toggle
+        //into advanced mode and keep them hidden until the page is reloaded
+        var anchor = $('#CompanyVat').closest('.form-group');
+        if (anchor.length === 0)
+            return;
+        anchor.after($('#intesa-store-fiscal-info').children());
+        $('#intesa-store-fiscal-info').remove();
+    });
+</script>

@@ -39,7 +39,12 @@ public class IntesaTokensEventConsumer : IConsumer<AdditionalTokensAddedEvent>
             "%Intesa.CardBrand%",
             "%Intesa.ErrorMessage%",
             "%Intesa.CreatedOn%",
-            "%Intesa.TransactionTable%");
+            "%Intesa.TransactionTable%",
+            //store fiscal identification, added by IntesaMessageService alongside the core store
+            //tokens - "Store."-prefixed because they describe the merchant, like %Store.CompanyVat%
+            "%Store.CompanyPib%",
+            "%Store.CompanyRegistrationNumber%",
+            "%Store.FiscalInfo%");
 
         return Task.CompletedTask;
     }
