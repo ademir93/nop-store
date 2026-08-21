@@ -271,6 +271,7 @@ public class DexpressComputationMethod : BasePlugin, IShippingRateComputationMet
             ["Plugins.Shipping.Dex.Fields.ShippingPrice.Hint"] = "The flat shipping rate charged to the customer.",
             //the Address1 row is repurposed by the address widget as the house-number field
             ["Plugins.Shipping.Dex.Address.Number"] = "Street No:",
+            ["Plugins.Shipping.Dex.Address.PhoneNumberInvalid"] = "Neispravan format broja telefona. Primer: 381641234567.",
         });
 
         //dropped with the old forked address partial - it only survives on stores installed before the

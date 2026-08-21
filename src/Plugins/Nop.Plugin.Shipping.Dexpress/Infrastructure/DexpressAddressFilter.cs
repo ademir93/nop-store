@@ -7,6 +7,7 @@ using Nop.Plugin.Shipping.Dexpress.Services;
 using Nop.Services.Common;
 using Nop.Services.Localization;
 using Nop.Web.Framework;
+using Nop.Web.Models.Common;
 
 namespace Nop.Plugin.Shipping.Dexpress.Infrastructure;
 
@@ -70,6 +71,20 @@ public class DexpressAddressFilter : IAsyncActionFilter
             //ApplyDexpressLocationAsync refuses to leave City/Zip empty afterwards
             context.ModelState.Remove($"{dexpressPrefix}City");
 
+            //the widget fixes Country/StateProvince to Serbia via id-less hidden inputs, but core
+            //one-page-checkout JS blanks every hidden input of the new-address form on redisplay,
+            //so CountryId can post empty and trip the core Country.Required rule. The values are
+            //not customer input at all (Dexpress ships only within Serbia), so drop the stale
+            //errors and force the bound model back to the fixed ids the widget itself posts
+            context.ModelState.Remove($"{dexpressPrefix}CountryId");
+            context.ModelState.Remove($"{dexpressPrefix}StateProvinceId");
+            var addressModel = FindAddressModel(context, dexpressPrefix);
+            if (addressModel != null)
+            {
+                addressModel.CountryId = DexpressDefaults.SerbiaCountryId;
+                addressModel.StateProvinceId = DexpressDefaults.SerbiaStateProvinceId;
+            }
+
             //enforce the required Serbian phone format on the same model prefix; the plugin owns the
             //message (core's own PhoneNumber errors are replaced), and adding the error under the
             //exact "<prefix>PhoneNumber" key makes it render next to the input on redisplay
@@ -77,8 +92,14 @@ public class DexpressAddressFilter : IAsyncActionFilter
             context.ModelState.Remove(phoneKey);
             var phone = request.Form[phoneKey].ToString().Trim();
             if (string.IsNullOrEmpty(phone) || !_phoneRegex.IsMatch(phone))
+            {
+                //the resource is seeded on install/update, but a store that missed the update path
+                //must never see the raw lower-cased key - fall back to the hardcoded message
+                var workingLanguage = await _workContext.GetWorkingLanguageAsync();
                 context.ModelState.AddModelError(phoneKey,
-                    await _localizationService.GetResourceAsync("Plugins.Shipping.Dex.Address.PhoneNumberInvalid"));
+                    await _localizationService.GetResourceAsync("Plugins.Shipping.Dex.Address.PhoneNumberInvalid",
+                        workingLanguage.Id, defaultValue: "Neispravan format broja telefona. Primer: 381641234567."));
+            }
         }
 
         var executedContext = await next();
@@ -104,6 +125,29 @@ public class DexpressAddressFilter : IAsyncActionFilter
                     await _dexpressService.PersistDexpressLocationFromFormAsync(address);
             }
         }
+    }
+
+    /// <summary>
+    /// Finds the bound <see cref="AddressModel"/> the Dexpress ids were posted for: the prefix is
+    /// the model binding path ("" for a root AddressModel argument, "Address." /
+    /// "BillingNewAddress." / "ShippingNewAddress." for one nested in a page model), so walk that
+    /// path through each action argument.
+    /// </summary>
+    private static AddressModel FindAddressModel(ActionExecutingContext context, string prefix)
+    {
+        var segments = (prefix ?? string.Empty).Split('.', StringSplitOptions.RemoveEmptyEntries);
+
+        foreach (var argument in context.ActionArguments.Values)
+        {
+            var current = argument;
+            foreach (var segment in segments)
+                current = current?.GetType().GetProperty(segment)?.GetValue(current);
+
+            if (current is AddressModel addressModel)
+                return addressModel;
+        }
+
+        return null;
     }
 
     private static bool IsAdminArea(ActionExecutingContext context)
