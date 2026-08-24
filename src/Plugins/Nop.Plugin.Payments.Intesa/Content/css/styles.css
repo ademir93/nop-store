@@ -61,6 +61,10 @@
     height: 28px;
 }
 
+.intesa-payment-icons .intesa-icon--safekey {
+    height: 22px;
+}
+
 .intesa-payment-icons .intesa-icon--mc-idcheck {
     height: 22px;
 }
@@ -101,6 +105,10 @@
 
     .intesa-payment-icons .intesa-icon--dinacard-secure {
         height: 24px;
+    }
+
+    .intesa-payment-icons .intesa-icon--safekey {
+        height: 19px;
     }
 
     .intesa-payment-icons .intesa-icon--mc-idcheck {
@@ -144,6 +152,10 @@
 
     .intesa-payment-icons .intesa-icon--dinacard-secure {
         height: 20px;
+    }
+
+    .intesa-payment-icons .intesa-icon--safekey {
+        height: 16px;
     }
 
     .intesa-payment-icons .intesa-icon--mc-idcheck {
