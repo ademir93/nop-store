@@ -70,6 +70,44 @@
                 }
             </tbody>
         </table>
+        <div class="intesa-receipt-parties">
+            <div class="section intesa-receipt-party">
+                <div class="title">
+                    <strong>@T("Plugins.Payments.Intesa.Receipt.Seller")</strong>
+                </div>
+                <ul class="intesa-party-details">
+                    <li class="intesa-party-name">@Model.SellerName</li>
+                    <li><span class="intesa-party-label">@T("Plugins.Payments.Intesa.Receipt.Info.Address"):</span> @Model.SellerAddress</li>
+                    <li><span class="intesa-party-label">@T("Plugins.Payments.Intesa.Receipt.Info.Phone"):</span> @Model.SellerPhone</li>
+                    <li><span class="intesa-party-label">@T("Plugins.Payments.Intesa.Receipt.Info.Email"):</span> @Model.SellerEmail</li>
+                    <li><span class="intesa-party-label">@T("Plugins.Payments.Intesa.Email.CompanyPib"):</span> @Model.SellerPib</li>
+                    <li><span class="intesa-party-label">@T("Plugins.Payments.Intesa.Email.CompanyRegistrationNumber"):</span> @Model.SellerRegistrationNumber</li>
+                </ul>
+            </div>
+            <div class="section intesa-receipt-party">
+                <div class="title">
+                    <strong>@T("Plugins.Payments.Intesa.Receipt.Customer")</strong>
+                </div>
+                <ul class="intesa-party-details">
+                    @if (!string.IsNullOrWhiteSpace(Model.CustomerName))
+                    {
+                        <li class="intesa-party-name">@Model.CustomerName</li>
+                    }
+                    @if (!string.IsNullOrWhiteSpace(Model.CustomerAddress))
+                    {
+                        <li><span class="intesa-party-label">@T("Plugins.Payments.Intesa.Receipt.Info.Address"):</span> @Model.CustomerAddress</li>
+                    }
+                    @if (!string.IsNullOrWhiteSpace(Model.CustomerPhone))
+                    {
+                        <li><span class="intesa-party-label">@T("Plugins.Payments.Intesa.Receipt.Info.Phone"):</span> @Model.CustomerPhone</li>
+                    }
+                    @if (!string.IsNullOrWhiteSpace(Model.CustomerEmail))
+                    {
+                        <li><span class="intesa-party-label">@T("Plugins.Payments.Intesa.Receipt.Info.Email"):</span> @Model.CustomerEmail</li>
+                    }
+                </ul>
+            </div>
+        </div>
         <div class="buttons">
             <button type="button" class="button-1 order-completed-continue-button" onclick="setLocation('@Url.RouteUrl(NopRouteNames.General.HOMEPAGE)')">@T("Plugins.Payments.Intesa.Receipt.Home")</button>
             <button type="button" class="button-2 intesa-receipt-order-button" onclick="setLocation('@Url.RouteUrl(NopRouteNames.Standard.ORDER_DETAILS, new { orderId = Model.OrderDetailsId })')">@T("Plugins.Payments.Intesa.Receipt.OrderDetails")</button>

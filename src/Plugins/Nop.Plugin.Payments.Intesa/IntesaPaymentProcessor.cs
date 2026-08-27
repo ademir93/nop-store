@@ -402,6 +402,13 @@ public class IntesaPaymentProcessor : BasePlugin, IPaymentMethod, IWidgetPlugin
             ["Plugins.Payments.Intesa.Receipt.Field.MdStatus"] = "Status code for the 3D transaction",
             ["Plugins.Payments.Intesa.Receipt.Field.ErrorMessage"] = "Error message",
             ["Plugins.Payments.Intesa.Receipt.NotAvailable"] = "-",
+            //seller/customer info blocks on the receipt page (their PIB and registration-number
+            //labels reuse the Plugins.Payments.Intesa.Email.* keys above)
+            ["Plugins.Payments.Intesa.Receipt.Seller"] = "Seller",
+            ["Plugins.Payments.Intesa.Receipt.Customer"] = "Customer",
+            ["Plugins.Payments.Intesa.Receipt.Info.Address"] = "Address",
+            ["Plugins.Payments.Intesa.Receipt.Info.Phone"] = "Phone",
+            ["Plugins.Payments.Intesa.Receipt.Info.Email"] = "Email",
             ["Plugins.Payments.Intesa.Receipt.Home"] = "Go to home page",
             ["Plugins.Payments.Intesa.Receipt.OrderDetails"] = "Order details",
             ["Plugins.Payments.Intesa.TransactionStatus.Approved"] = "Payment approved",
@@ -431,6 +438,13 @@ public class IntesaPaymentProcessor : BasePlugin, IPaymentMethod, IWidgetPlugin
             ["Plugins.Payments.Intesa.Receipt.Field.TrxDate"] = "Datum transakcije",
             ["Plugins.Payments.Intesa.Receipt.Field.MdStatus"] = "Statusni kod 3D transakcije",
             ["Plugins.Payments.Intesa.Receipt.Field.ErrorMessage"] = "Poruka o grešci",
+            //seller/customer info blocks on the receipt page (their PIB and registration-number
+            //labels reuse the Plugins.Payments.Intesa.Email.* keys registered below)
+            ["Plugins.Payments.Intesa.Receipt.Seller"] = "Prodavac",
+            ["Plugins.Payments.Intesa.Receipt.Customer"] = "Kupac",
+            ["Plugins.Payments.Intesa.Receipt.Info.Address"] = "Adresa",
+            ["Plugins.Payments.Intesa.Receipt.Info.Phone"] = "Telefon",
+            ["Plugins.Payments.Intesa.Receipt.Info.Email"] = "Email",
             ["Plugins.Payments.Intesa.Receipt.Home"] = "Početna strana",
             ["Plugins.Payments.Intesa.Receipt.OrderDetails"] = "Detalji narudžbine",
             ["Plugins.Payments.Intesa.TransactionStatus.Approved"] = "Plaćanje odobreno",
@@ -519,7 +533,7 @@ public class IntesaPaymentProcessor : BasePlugin, IPaymentMethod, IWidgetPlugin
             StoreType = "3d_pay_hosting",
             TransactionType = IntesaDefaults.TransactionTypes.Auth,
             HashAlgorithm = IntesaDefaults.HashAlgorithms.Ver2,
-            Language = "en",
+            Language = "sr",
             RefreshTime = 3
         };
         await _settingService.SaveSettingAsync(settings);

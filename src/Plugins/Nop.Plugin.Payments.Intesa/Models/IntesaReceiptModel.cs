@@ -51,4 +51,54 @@ public record IntesaReceiptModel : BaseNopModel
     /// Gets or sets the internal order identifier used to build the order-details link
     /// </summary>
     public int OrderDetailsId { get; set; }
+
+    /// <summary>
+    /// Gets or sets the seller (merchant legal entity) name
+    /// </summary>
+    public string SellerName { get; set; }
+
+    /// <summary>
+    /// Gets or sets the seller address
+    /// </summary>
+    public string SellerAddress { get; set; }
+
+    /// <summary>
+    /// Gets or sets the seller phone number
+    /// </summary>
+    public string SellerPhone { get; set; }
+
+    /// <summary>
+    /// Gets or sets the seller email
+    /// </summary>
+    public string SellerEmail { get; set; }
+
+    /// <summary>
+    /// Gets or sets the seller tax identification number (PIB)
+    /// </summary>
+    public string SellerPib { get; set; }
+
+    /// <summary>
+    /// Gets or sets the seller company registration number (matični broj)
+    /// </summary>
+    public string SellerRegistrationNumber { get; set; }
+
+    /// <summary>
+    /// Gets or sets the customer full name (from the order billing address)
+    /// </summary>
+    public string CustomerName { get; set; }
+
+    /// <summary>
+    /// Gets or sets the customer email (from the order billing address)
+    /// </summary>
+    public string CustomerEmail { get; set; }
+
+    /// <summary>
+    /// Gets or sets the customer phone number (from the order billing address)
+    /// </summary>
+    public string CustomerPhone { get; set; }
+
+    /// <summary>
+    /// Gets or sets the customer one-line billing address
+    /// </summary>
+    public string CustomerAddress { get; set; }
 }

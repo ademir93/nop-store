@@ -1,12 +1,18 @@
 using Microsoft.AspNetCore.Mvc;
 using Nop.Core;
+using Nop.Core.Domain.Messages;
 using Nop.Core.Domain.Orders;
 using Nop.Core.Domain.Payments;
 using Nop.Core.Http;
 using Nop.Plugin.Payments.Intesa.Models;
 using Nop.Plugin.Payments.Intesa.Services;
+using Nop.Services.Common;
+using Nop.Services.Directory;
+using Nop.Services.Localization;
 using Nop.Services.Logging;
+using Nop.Services.Messages;
 using Nop.Services.Orders;
+using Nop.Services.Stores;
 
 namespace Nop.Plugin.Payments.Intesa.Controllers;
 
@@ -22,10 +28,17 @@ public class IntesaGatewayController : Controller
 {
     #region Fields
 
+    protected readonly EmailAccountSettings _emailAccountSettings;
+    protected readonly IAddressService _addressService;
+    protected readonly ICountryService _countryService;
+    protected readonly IEmailAccountService _emailAccountService;
+    protected readonly IGenericAttributeService _genericAttributeService;
     protected readonly IIntesaService _intesaService;
+    protected readonly ILocalizationService _localizationService;
     protected readonly ILogger _logger;
     protected readonly IOrderService _orderService;
     protected readonly IStoreContext _storeContext;
+    protected readonly IStoreService _storeService;
     protected readonly IWebHelper _webHelper;
     protected readonly IWorkContext _workContext;
     protected readonly PaymentSettings _paymentSettings;
@@ -36,22 +49,47 @@ public class IntesaGatewayController : Controller
     /// </summary>
     protected static readonly TimeSpan InitialPaymentWindow = TimeSpan.FromMinutes(3);
 
+    //fallback seller identification shown on the receipt page when the corresponding store-level
+    //value is not recorded. This fork serves the single CASABA d.o.o. store, so the literals are
+    //safe as a last resort; anything the merchant records in admin (store details, the fiscal
+    //widget, the default email account) takes precedence
+    protected const string FallbackSellerName = "CASABA d.o.o.";
+    protected const string FallbackSellerAddress = "Salihbega Rasovca 3A, 36300 Novi Pazar, Srbija";
+    protected const string FallbackSellerPhone = "020/311-855";
+    protected const string FallbackSellerEmail = "info@csbjeans.com";
+    protected const string FallbackSellerPib = "101788856";
+    protected const string FallbackSellerRegistrationNumber = "06126588";
+
     #endregion
 
     #region Ctor
 
-    public IntesaGatewayController(IIntesaService intesaService,
+    public IntesaGatewayController(EmailAccountSettings emailAccountSettings,
+        IAddressService addressService,
+        ICountryService countryService,
+        IEmailAccountService emailAccountService,
+        IGenericAttributeService genericAttributeService,
+        IIntesaService intesaService,
+        ILocalizationService localizationService,
         ILogger logger,
         IOrderService orderService,
         IStoreContext storeContext,
+        IStoreService storeService,
         IWebHelper webHelper,
         IWorkContext workContext,
         PaymentSettings paymentSettings)
     {
+        _emailAccountSettings = emailAccountSettings;
+        _addressService = addressService;
+        _countryService = countryService;
+        _emailAccountService = emailAccountService;
+        _genericAttributeService = genericAttributeService;
         _intesaService = intesaService;
+        _localizationService = localizationService;
         _logger = logger;
         _orderService = orderService;
         _storeContext = storeContext;
+        _storeService = storeService;
         _webHelper = webHelper;
         _workContext = workContext;
         _paymentSettings = paymentSettings;
@@ -195,6 +233,57 @@ public class IntesaGatewayController : Controller
             Paid = order.PaymentStatus == PaymentStatus.Paid,
             OrderDetailsId = order.Id
         };
+
+        //everything below is resolved from the ORDER, never from the current customer session:
+        //this page is reached through the bank's cross-site POST, on which the customer cookie is
+        //not reliably sent, so IWorkContext.GetCurrentCustomerAsync() may resolve to a fresh guest
+
+        //customer info: the order's billing address carries the customer-facing identity
+        var billingAddress = await _addressService.GetAddressByIdAsync(order.BillingAddressId);
+        if (billingAddress != null)
+        {
+            model.CustomerName = $"{billingAddress.FirstName} {billingAddress.LastName}".Trim();
+            model.CustomerEmail = billingAddress.Email;
+            model.CustomerPhone = billingAddress.PhoneNumber;
+
+            //one-line address: street, "zip city", country (localized in the order's language)
+            var addressParts = new List<string>();
+            if (!string.IsNullOrWhiteSpace(billingAddress.Address1))
+                addressParts.Add(billingAddress.Address1.Trim());
+            var cityLine = string.Join(" ", new[] { billingAddress.ZipPostalCode, billingAddress.City }
+                .Where(part => !string.IsNullOrWhiteSpace(part)).Select(part => part.Trim()));
+            if (!string.IsNullOrWhiteSpace(cityLine))
+                addressParts.Add(cityLine);
+            if (await _countryService.GetCountryByAddressAsync(billingAddress) is { } country)
+                addressParts.Add(await _localizationService.GetLocalizedAsync(country, entity => entity.Name, order.CustomerLanguageId));
+            model.CustomerAddress = string.Join(", ", addressParts);
+        }
+
+        //seller info: the store's company details, its fiscal generic attributes (written by the
+        //admin store-details widget) and the default email account; each value falls back to the
+        //CASABA d.o.o. literals when not recorded (this fork serves only this one store)
+        static string valueOrFallback(string value, string fallback) =>
+            string.IsNullOrWhiteSpace(value) ? fallback : value.Trim();
+
+        var store = await _storeService.GetStoreByIdAsync(order.StoreId);
+        var sellerPib = store != null
+            ? await _genericAttributeService.GetAttributeAsync<string>(store, IntesaDefaults.CompanyPibAttribute)
+            : null;
+        var sellerRegistrationNumber = store != null
+            ? await _genericAttributeService.GetAttributeAsync<string>(store, IntesaDefaults.CompanyRegistrationNumberAttribute)
+            : null;
+
+        //the store entity has no email of its own; core's %Store.Email% token resolves to the
+        //default email account, so the receipt does the same
+        var emailAccount = await _emailAccountService.GetEmailAccountByIdAsync(_emailAccountSettings.DefaultEmailAccountId)
+            ?? (await _emailAccountService.GetAllEmailAccountsAsync()).FirstOrDefault();
+
+        model.SellerName = valueOrFallback(store?.CompanyName, FallbackSellerName);
+        model.SellerAddress = valueOrFallback(store?.CompanyAddress, FallbackSellerAddress);
+        model.SellerPhone = valueOrFallback(store?.CompanyPhoneNumber, FallbackSellerPhone);
+        model.SellerEmail = valueOrFallback(emailAccount?.Email, FallbackSellerEmail);
+        model.SellerPib = valueOrFallback(sellerPib, FallbackSellerPib);
+        model.SellerRegistrationNumber = valueOrFallback(sellerRegistrationNumber, FallbackSellerRegistrationNumber);
 
         return View("~/Plugins/Payments.Intesa/Views/Receipt.cshtml", model);
     }
