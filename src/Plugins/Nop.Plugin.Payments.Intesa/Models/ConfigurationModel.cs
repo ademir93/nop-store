@@ -36,6 +36,7 @@ public record ConfigurationModel : BaseNopModel
     [NopResourceDisplayName("Plugins.Payments.Intesa.Fields.Language")]
     public string Language { get; set; }
     public bool Language_OverrideForStore { get; set; }
+    public IList<SelectListItem> LanguageValues { get; set; } = new List<SelectListItem>();
 
     [NopResourceDisplayName("Plugins.Payments.Intesa.Fields.StoreType")]
     public string StoreType { get; set; }
