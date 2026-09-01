@@ -11,8 +11,8 @@ using Nop.Plugin.Payments.Intesa.Domain;
 using Nop.Plugin.Payments.Intesa.Models;
 using Nop.Services.Common;
 using Nop.Services.Configuration;
-using Nop.Services.Customers;
 using Nop.Services.Directory;
+using Nop.Services.Localization;
 using Nop.Services.Logging;
 using Nop.Services.Orders;
 using Nop.Services.Security;
@@ -30,10 +30,10 @@ public class IntesaService : IIntesaService
     protected readonly IAddressService _addressService;
     protected readonly ICountryService _countryService;
     protected readonly ICurrencyService _currencyService;
-    protected readonly ICustomerService _customerService;
     protected readonly IEncryptionService _encryptionService;
     protected readonly IGenericAttributeService _genericAttributeService;
     protected readonly IHttpContextAccessor _httpContextAccessor;
+    protected readonly ILanguageService _languageService;
     protected readonly ILogger _logger;
     protected readonly IntesaMessageService _intesaMessageService;
     protected readonly IOrderProcessingService _orderProcessingService;
@@ -104,10 +104,10 @@ public class IntesaService : IIntesaService
         IAddressService addressService,
         ICountryService countryService,
         ICurrencyService currencyService,
-        ICustomerService customerService,
         IEncryptionService encryptionService,
         IGenericAttributeService genericAttributeService,
         IHttpContextAccessor httpContextAccessor,
+        ILanguageService languageService,
         ILogger logger,
         IntesaMessageService intesaMessageService,
         IOrderProcessingService orderProcessingService,
@@ -122,10 +122,10 @@ public class IntesaService : IIntesaService
         _addressService = addressService;
         _countryService = countryService;
         _currencyService = currencyService;
-        _customerService = customerService;
         _encryptionService = encryptionService;
         _genericAttributeService = genericAttributeService;
         _httpContextAccessor = httpContextAccessor;
+        _languageService = languageService;
         _logger = logger;
         _intesaMessageService = intesaMessageService;
         _orderProcessingService = orderProcessingService;
@@ -717,12 +717,9 @@ public class IntesaService : IIntesaService
 
         try
         {
-            //the customer's own language when it is known; 0 is safe - the message service's
-            //EnsureLanguageIsActiveAsync falls back to the store default
-            var customer = await _customerService.GetCustomerByIdAsync(order.CustomerId);
-            var languageId = customer?.LanguageId ?? 0;
-
-            await _intesaMessageService.SendTransactionStatusChangedCustomerNotificationAsync(order, transaction, status, languageId);
+            //order.CustomerLanguageId is the language snapshot core takes at order placement -
+            //the same source WorkflowMessageService uses for every order email
+            await _intesaMessageService.SendTransactionStatusChangedCustomerNotificationAsync(order, transaction, status, order.CustomerLanguageId);
         }
         catch (Exception exception)
         {
@@ -753,6 +750,35 @@ public class IntesaService : IIntesaService
             .Select(key => $"{key}={form[key]}");
 
         return string.Join("; ", pairs);
+    }
+
+    /// <summary>
+    /// Resolves the "lang" value posted to the hosted payment page. Derived from the language the
+    /// order was placed in (order.CustomerLanguageId, the order-time snapshot) so the bank page
+    /// matches the storefront language; a culture outside sr/en falls back to the configured value,
+    /// and a blank setting falls back to "sr" - posting lang="" makes the bank silently default to
+    /// English.
+    /// </summary>
+    /// <param name="order">The order being paid</param>
+    /// <param name="settings">The plugin settings loaded for the order's store</param>
+    /// <returns>
+    /// A task that represents the asynchronous operation
+    /// The task result contains the two-letter gateway language code
+    /// </returns>
+    protected virtual async Task<string> ResolveGatewayLanguageAsync(Order order, IntesaPaymentSettings settings)
+    {
+        var customerLanguage = await _languageService.GetLanguageByIdAsync(order.CustomerLanguageId);
+        var culture = customerLanguage?.LanguageCulture;
+
+        if (culture?.StartsWith("sr", StringComparison.OrdinalIgnoreCase) ?? false)
+            return IntesaDefaults.Languages.Serbian;
+
+        if (culture?.StartsWith("en", StringComparison.OrdinalIgnoreCase) ?? false)
+            return IntesaDefaults.Languages.English;
+
+        return string.IsNullOrWhiteSpace(settings.Language)
+            ? IntesaDefaults.Languages.Serbian
+            : settings.Language.Trim();
     }
 
     #endregion
@@ -802,6 +828,8 @@ public class IntesaService : IIntesaService
         var useVer3 = string.Equals(settings.HashAlgorithm?.Trim(), IntesaDefaults.HashAlgorithms.Ver3, StringComparison.OrdinalIgnoreCase);
         var hashAlgorithm = useVer3 ? IntesaDefaults.HashAlgorithms.Ver3 : IntesaDefaults.HashAlgorithms.Ver2;
 
+        var language = await ResolveGatewayLanguageAsync(order, settings);
+
         var parameters = new Dictionary<string, string>
         {
             [IntesaDefaults.Fields.ClientId] = settings.ClientId,
@@ -812,7 +840,7 @@ public class IntesaService : IIntesaService
             [IntesaDefaults.Fields.Oid] = oid,
             [IntesaDefaults.Fields.OkUrl] = $"{storeLocation}{IntesaDefaults.SuccessPath}",
             [IntesaDefaults.Fields.FailUrl] = $"{storeLocation}{IntesaDefaults.FailPath}",
-            [IntesaDefaults.Fields.Language] = settings.Language,
+            [IntesaDefaults.Fields.Language] = language,
             [IntesaDefaults.Fields.Rnd] = rnd,
             [IntesaDefaults.Fields.HashAlgorithm] = hashAlgorithm,
             [IntesaDefaults.Fields.Encoding] = "utf-8"

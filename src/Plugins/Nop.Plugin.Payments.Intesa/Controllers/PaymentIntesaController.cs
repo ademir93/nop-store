@@ -63,6 +63,12 @@ public class PaymentIntesaController : BasePaymentController
             new() { Text = IntesaDefaults.HashAlgorithms.Ver2, Value = IntesaDefaults.HashAlgorithms.Ver2 },
             new() { Text = IntesaDefaults.HashAlgorithms.Ver3, Value = IntesaDefaults.HashAlgorithms.Ver3 }
         };
+
+        model.LanguageValues = new List<SelectListItem>
+        {
+            new() { Text = IntesaDefaults.Languages.Serbian, Value = IntesaDefaults.Languages.Serbian },
+            new() { Text = IntesaDefaults.Languages.English, Value = IntesaDefaults.Languages.English }
+        };
     }
 
     #endregion

@@ -174,4 +174,13 @@ public static class IntesaDefaults
         public const string Auth = "Auth";
         public const string PreAuth = "PreAuth";
     }
+
+    /// <summary>
+    /// Supported "lang" values (the hosted payment page languages offered by the gateway)
+    /// </summary>
+    public static class Languages
+    {
+        public const string Serbian = "sr";
+        public const string English = "en";
+    }
 }

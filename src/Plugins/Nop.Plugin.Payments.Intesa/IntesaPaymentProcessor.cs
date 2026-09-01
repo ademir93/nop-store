@@ -420,9 +420,10 @@ public class IntesaPaymentProcessor : BasePlugin, IPaymentMethod, IWidgetPlugin
             [$"Admin.ContentManagement.MessageTemplates.Description.{IntesaDefaults.TransactionStatusChangedCustomerNotification}"] = "This message template is used to notify a customer about the outcome of a Banca Intesa payment transaction"
         });
 
-        //Serbian receipt-page and transaction-status translations for both scripts; the per-culture
-        //overload is a no-op when no language with that culture is installed, so registering them is
-        //always safe
+        //Serbian receipt-page and transaction-status translations, registered further below per
+        //installed language whose culture starts with "sr": AddOrUpdateLocaleResourceAsync matches
+        //LanguageCulture with an exact ordinal comparison, so a hardcoded culture list would miss
+        //e.g. a language recorded as "sr-Latn", "sr-RS" or plain "sr"
         var serbianResources = new Dictionary<string, string>
         {
             ["Plugins.Payments.Intesa.Receipt.Title"] = "Rezultat plaćanja",
@@ -452,14 +453,9 @@ public class IntesaPaymentProcessor : BasePlugin, IPaymentMethod, IWidgetPlugin
             ["Plugins.Payments.Intesa.TransactionStatus.ReconciliationFailed"] = "Provera plaćanja nije uspela",
             ["Plugins.Payments.Intesa.TransactionStatus.AlreadyPaid"] = "Plaćanje je već evidentirano"
         };
-        foreach (var culture in new[] { "sr-Latn-RS", "sr-Cyrl-RS" })
-            foreach (var (resourceName, resourceValue) in serbianResources)
-                await _localizationService.AddOrUpdateLocaleResourceAsync(resourceName, resourceValue, culture);
 
         //Serbian translations of the store fiscal values - the admin store-details field names and
-        //the labels of the %Store.FiscalInfo% email block. Registered
-        //per installed language whose culture starts with "sr" - more robust than the hardcoded
-        //culture list above, since it also covers e.g. a plain "sr-Latn" language
+        //the labels of the %Store.FiscalInfo% email block
         var serbianFiscalResources = new Dictionary<string, string>
         {
             ["Plugins.Payments.Intesa.Fields.CompanyPib"] = "PIB",
@@ -469,10 +465,14 @@ public class IntesaPaymentProcessor : BasePlugin, IPaymentMethod, IWidgetPlugin
             ["Plugins.Payments.Intesa.Email.CompanyPib"] = "PIB",
             ["Plugins.Payments.Intesa.Email.CompanyRegistrationNumber"] = "Matični broj"
         };
+
         foreach (var language in await _languageService.GetAllLanguagesAsync(showHidden: true))
         {
             if (language.LanguageCulture?.StartsWith("sr", StringComparison.InvariantCultureIgnoreCase) ?? false)
+            {
+                await _localizationService.AddOrUpdateLocaleResourceAsync(serbianResources, language.Id);
                 await _localizationService.AddOrUpdateLocaleResourceAsync(serbianFiscalResources, language.Id);
+            }
         }
     }
 

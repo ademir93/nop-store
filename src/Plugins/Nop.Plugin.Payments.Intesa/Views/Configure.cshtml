@@ -65,7 +65,7 @@
                         <nop-label asp-for="Language" />
                     </div>
                     <div class="col-md-9">
-                        <nop-editor asp-for="Language" />
+                        <nop-select asp-for="Language" asp-items="Model.LanguageValues" />
                         <span asp-validation-for="Language"></span>
                     </div>
                 </div>
