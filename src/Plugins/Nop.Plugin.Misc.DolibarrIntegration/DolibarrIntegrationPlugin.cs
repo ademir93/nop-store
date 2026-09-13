@@ -1,0 +1,99 @@
+using Nop.Core;
+using Nop.Services.Common;
+using Nop.Services.Configuration;
+using Nop.Services.Localization;
+using Nop.Services.Plugins;
+using Nop.Services.ScheduleTasks;
+
+namespace Nop.Plugin.Misc.DolibarrIntegration;
+
+/// <summary>
+/// Represents Dolibarr integration plugin
+/// </summary>
+public class DolibarrIntegrationPlugin : BasePlugin, IMiscPlugin
+{
+    #region Fields
+
+    private readonly ILocalizationService _localizationService;
+    private readonly IScheduleTaskService _scheduleTaskService;
+    private readonly ISettingService _settingService;
+    private readonly IWebHelper _webHelper;
+
+    #endregion
+
+    #region Ctor
+
+    public DolibarrIntegrationPlugin(ILocalizationService localizationService,
+        IScheduleTaskService scheduleTaskService,
+        ISettingService settingService,
+        IWebHelper webHelper)
+    {
+        _localizationService = localizationService;
+        _scheduleTaskService = scheduleTaskService;
+        _settingService = settingService;
+        _webHelper = webHelper;
+    }
+
+    #endregion
+
+    #region Methods
+
+    /// <summary>
+    /// Gets a configuration page URL
+    /// </summary>
+    public override string GetConfigurationPageUrl()
+    {
+        return $"{_webHelper.GetStoreLocation()}Admin/DolibarrIntegration/Configure";
+    }
+
+    /// <summary>
+    /// Install the plugin
+    /// </summary>
+    /// <returns>A task that represents the asynchronous operation</returns>
+    public override async Task InstallAsync()
+    {
+        await _settingService.SaveSettingAsync(new DolibarrIntegrationSettings());
+
+        if (await _scheduleTaskService.GetTaskByTypeAsync(DolibarrIntegrationDefaults.SyncProductsTask.Type) is null)
+        {
+            await _scheduleTaskService.InsertTaskAsync(new()
+            {
+                Enabled = true,
+                StopOnError = false,
+                LastEnabledUtc = DateTime.UtcNow,
+                Name = DolibarrIntegrationDefaults.SyncProductsTask.Name,
+                Type = DolibarrIntegrationDefaults.SyncProductsTask.Type,
+                Seconds = DolibarrIntegrationDefaults.SyncProductsTask.Period
+            });
+        }
+
+        await _localizationService.AddOrUpdateLocaleResourceAsync(new Dictionary<string, string>
+        {
+            ["Plugins.Misc.DolibarrIntegration.Configuration.Fields.Url"] = "URL",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.Fields.Url.Hint"] = "Enter the base URL of your Dolibarr instance API endpoint.",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.Fields.Token"] = "API token",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.Fields.Token.Hint"] = "Enter the API token used to authenticate with the Dolibarr API."
+        });
+
+        await base.InstallAsync();
+    }
+
+    /// <summary>
+    /// Uninstall the plugin
+    /// </summary>
+    /// <returns>A task that represents the asynchronous operation</returns>
+    public override async Task UninstallAsync()
+    {
+        await _settingService.DeleteSettingAsync<DolibarrIntegrationSettings>();
+
+        var scheduleTask = await _scheduleTaskService.GetTaskByTypeAsync(DolibarrIntegrationDefaults.SyncProductsTask.Type);
+        if (scheduleTask is not null)
+            await _scheduleTaskService.DeleteTaskAsync(scheduleTask);
+
+        await _localizationService.DeleteLocaleResourcesAsync("Plugins.Misc.DolibarrIntegration");
+
+        await base.UninstallAsync();
+    }
+
+    #endregion
+}
