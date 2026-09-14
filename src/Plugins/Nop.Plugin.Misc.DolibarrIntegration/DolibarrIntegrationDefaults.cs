@@ -15,4 +15,31 @@ public class DolibarrIntegrationDefaults
     /// </summary>
     public static (string Name, string Type, int Period) SyncProductsTask =>
         ("sync_products", "Nop.Plugin.Misc.DolibarrIntegration.Services.SyncProductsTask", 300);
+
+    /// <summary>
+    /// Gets a name of the HTTP header used to pass the Dolibarr API key
+    /// </summary>
+    public static string ApiKeyHeader => "DOLAPIKEY";
+
+    /// <summary>
+    /// Gets a relative path of the status endpoint
+    /// </summary>
+    public static string StatusPath => "api/index.php/nopcommerce/status";
+
+    /// <summary>
+    /// Gets a relative path of the pending stock transfers endpoint
+    /// </summary>
+    public static string PendingTransfersPath => "api/index.php/nopcommerce/transfers/pending";
+
+    /// <summary>
+    /// Gets a relative path of the single stock transfer endpoint
+    /// </summary>
+    /// <param name="transferId">Transfer id</param>
+    public static string TransferPath(int transferId) => $"api/index.php/nopcommerce/transfers/{transferId}";
+
+    /// <summary>
+    /// Gets a relative path of the stock transfer acknowledgement endpoint
+    /// </summary>
+    /// <param name="transferId">Transfer id</param>
+    public static string TransferAckPath(int transferId) => $"api/index.php/nopcommerce/transfers/{transferId}/ack";
 }
