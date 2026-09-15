@@ -42,4 +42,9 @@ public class DolibarrIntegrationDefaults
     /// </summary>
     /// <param name="transferId">Transfer id</param>
     public static string TransferAckPath(int transferId) => $"api/index.php/nopcommerce/transfers/{transferId}/ack";
+
+    /// <summary>
+    /// Gets a relative path of the order completed (paid) endpoint
+    /// </summary>
+    public static string OrderCompletedPath => "api/index.php/nopcommerce/order_completed";
 }

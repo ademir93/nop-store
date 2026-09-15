@@ -16,4 +16,9 @@ public class DolibarrIntegrationSettings : ISettings
     /// Gets or sets the Dolibarr API token
     /// </summary>
     public string Token { get; set; }
+
+    /// <summary>
+    /// Gets or sets the id of the nopCommerce warehouse used for stock synchronization
+    /// </summary>
+    public int WarehouseId { get; set; }
 }

@@ -72,7 +72,9 @@ public class DolibarrIntegrationPlugin : BasePlugin, IMiscPlugin
             ["Plugins.Misc.DolibarrIntegration.Configuration.Fields.Url"] = "URL",
             ["Plugins.Misc.DolibarrIntegration.Configuration.Fields.Url.Hint"] = "Enter the base URL of your Dolibarr instance API endpoint.",
             ["Plugins.Misc.DolibarrIntegration.Configuration.Fields.Token"] = "API token",
-            ["Plugins.Misc.DolibarrIntegration.Configuration.Fields.Token.Hint"] = "Enter the API token used to authenticate with the Dolibarr API."
+            ["Plugins.Misc.DolibarrIntegration.Configuration.Fields.Token.Hint"] = "Enter the API token used to authenticate with the Dolibarr API.",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.Fields.WarehouseId"] = "Warehouse",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.Fields.WarehouseId.Hint"] = "Select the nopCommerce warehouse to synchronize stock with Dolibarr."
         });
 
         await base.InstallAsync();

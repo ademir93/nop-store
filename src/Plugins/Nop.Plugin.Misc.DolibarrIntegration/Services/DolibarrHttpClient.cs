@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Net.Http.Headers;
 using Newtonsoft.Json;
 using Nop.Core;
+using Nop.Plugin.Misc.DolibarrIntegration.Domain.Api.Orders;
 using Nop.Plugin.Misc.DolibarrIntegration.Domain.Api.Status;
 using Nop.Plugin.Misc.DolibarrIntegration.Domain.Api.Transfers;
 
@@ -107,6 +108,19 @@ public class DolibarrHttpClient
         var responseString = await httpResponse.Content.ReadAsStringAsync();
 
         return JsonConvert.DeserializeObject<TransferAckResponse>(responseString ?? string.Empty);
+    }
+
+    /// <summary>
+    /// Notify Dolibarr that an order was completed (paid)
+    /// </summary>
+    /// <param name="lines">Sold product lines</param>
+    /// <returns>The asynchronous task</returns>
+    public async Task NotifyOrderCompletedAsync(IList<OrderProductLine> lines)
+    {
+        var requestContent = new StringContent(JsonConvert.SerializeObject(lines), Encoding.UTF8, MimeTypes.ApplicationJson);
+
+        var httpResponse = await _httpClient.PostAsync(DolibarrIntegrationDefaults.OrderCompletedPath, requestContent);
+        httpResponse.EnsureSuccessStatusCode();
     }
 
     #endregion
