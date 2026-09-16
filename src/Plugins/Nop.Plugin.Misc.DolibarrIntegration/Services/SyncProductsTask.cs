@@ -13,6 +13,12 @@ namespace Nop.Plugin.Misc.DolibarrIntegration.Services;
 /// <summary>
 /// Represents a schedule task to synchronize products with Dolibarr
 /// </summary>
+/// <remarks>
+/// Deferred: the inbound flow (Dolibarr pushing transfers, products and stock into nopCommerce) is not
+/// wired up. <see cref="ExecuteAsync"/> is intentionally a no-op and the task is registered disabled
+/// (see DolibarrIntegrationPlugin.InstallAsync). The methods below implement the pull side against the
+/// endpoints the Dolibarr module already provides, but nothing in this repository calls them yet.
+/// </remarks>
 public class SyncProductsTask : IScheduleTask
 {
     #region Fields
@@ -326,6 +332,11 @@ public class SyncProductsTask : IScheduleTask
     /// Executes a task
     /// </summary>
     /// <returns>A task that represents the asynchronous operation</returns>
+    /// <remarks>
+    /// Deliberately a no-op: the inbound pull flow is deferred (see the type-level remarks) and this
+    /// task is registered disabled, so nopCommerce never calls this method on its own. Kept as the
+    /// entry point the pull flow will use once it is implemented.
+    /// </remarks>
     public Task ExecuteAsync()
     {
         return Task.CompletedTask;
@@ -336,6 +347,10 @@ public class SyncProductsTask : IScheduleTask
     /// </summary>
     /// <param name="item">Transfer line to synchronize</param>
     /// <returns>A task that represents the asynchronous operation. The task result contains the product and the combination (null when the line has no attributes)</returns>
+    /// <remarks>
+    /// Deferred: part of the unwired inbound pull flow (see the type-level remarks). Not called by
+    /// <see cref="ExecuteAsync"/> or anything else in this repository yet.
+    /// </remarks>
     public async Task<(Product product, ProductAttributeCombination combination)> SyncProductAsync(TransferLine item)
     {
         ArgumentNullException.ThrowIfNull(item);

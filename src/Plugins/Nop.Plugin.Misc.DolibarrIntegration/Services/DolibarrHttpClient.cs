@@ -69,6 +69,10 @@ public class DolibarrHttpClient
             && IsValidBaseUrl(dolibarrIntegrationSettings.Url, out _);
     }
 
+    //the four methods below belong to the inbound pull flow (Dolibarr -> nopCommerce, see SyncProductsTask):
+    //deferred and not called by anything in this repository yet. Kept because the Dolibarr module
+    //already implements these endpoints; remove this note once the pull flow is wired up.
+
     /// <summary>
     /// Get the Dolibarr connector status
     /// </summary>
@@ -139,6 +143,8 @@ public class DolibarrHttpClient
 
         return JsonConvert.DeserializeObject<TransferAckResponse>(responseString ?? string.Empty);
     }
+
+    //the live outbound push: called from EventConsumer on every paid order
 
     /// <summary>
     /// Notify Dolibarr that an order was completed (paid)
