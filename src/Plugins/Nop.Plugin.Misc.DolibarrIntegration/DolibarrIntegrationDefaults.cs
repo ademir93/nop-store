@@ -27,6 +27,12 @@ public class DolibarrIntegrationDefaults
     public static string ApiKeyHeader => "DOLAPIKEY";
 
     /// <summary>
+    /// Gets the timeout for outbound Dolibarr API requests - short enough that an unreachable or
+    /// hanging ERP cannot hold checkout resources for the default HttpClient timeout (100s)
+    /// </summary>
+    public static TimeSpan RequestTimeout => TimeSpan.FromSeconds(10);
+
+    /// <summary>
     /// Gets a relative path of the status endpoint
     /// </summary>
     public static string StatusPath => "api/index.php/nopcommerce/status";

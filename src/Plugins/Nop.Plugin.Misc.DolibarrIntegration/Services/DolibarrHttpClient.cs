@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Net.Http.Headers;
@@ -7,6 +8,7 @@ using Nop.Plugin.Misc.DolibarrIntegration.Domain.Api.Orders;
 using Nop.Plugin.Misc.DolibarrIntegration.Domain.Api.Status;
 using Nop.Plugin.Misc.DolibarrIntegration.Domain.Api.Transfers;
 using Nop.Plugin.Misc.DolibarrIntegration.Exceptions;
+using Nop.Services.Logging;
 
 namespace Nop.Plugin.Misc.DolibarrIntegration.Services;
 
@@ -18,14 +20,20 @@ public class DolibarrHttpClient
     #region Fields
 
     protected readonly HttpClient _httpClient;
+    protected readonly ILogger _logger;
 
     #endregion
 
     #region Ctor
 
-    public DolibarrHttpClient(HttpClient httpClient, DolibarrIntegrationSettings dolibarrIntegrationSettings)
+    public DolibarrHttpClient(HttpClient httpClient, DolibarrIntegrationSettings dolibarrIntegrationSettings, ILogger logger)
     {
         _httpClient = httpClient;
+        _logger = logger;
+
+        //an unreachable or hanging Dolibarr must not hold checkout resources for the default
+        //HttpClient timeout (100s)
+        httpClient.Timeout = DolibarrIntegrationDefaults.RequestTimeout;
 
         //never throw from here: an empty, malformed or otherwise unusable base URL must not break
         //whatever is being constructed (e.g. the order-paid event consumer), see IsConfigured
@@ -153,20 +161,67 @@ public class DolibarrHttpClient
     /// <param name="request">The order and its sold product lines</param>
     /// <returns>The asynchronous task whose result contains the response</returns>
     /// <exception cref="DolibarrApiException">
-    /// A non-success response; <see cref="DolibarrApiException.StatusCode"/> distinguishes a rejected
-    /// request (400), a missing resource (404), a conflict (409) and any other failure
+    /// The call failed; <see cref="DolibarrApiException.Reason"/> distinguishes a timeout, a
+    /// connection failure, an authentication rejection (401/403), a missing endpoint (404) and any
+    /// other non-success response. Every failure is logged, with the order, its lines and the
+    /// endpoint, through <see cref="Nop.Services.Logging.ILogger"/> before this is thrown - the API
+    /// token never appears in the log entry or in this exception's message
     /// </exception>
     public async Task<OrderCompletedResponse> NotifyOrderCompletedAsync(OrderCompletedRequest request)
     {
         var requestContent = new StringContent(JsonConvert.SerializeObject(request), Encoding.UTF8, MimeTypes.ApplicationJson);
 
-        var httpResponse = await _httpClient.PostAsync(DolibarrIntegrationDefaults.OrderCompletedPath, requestContent);
+        HttpResponseMessage httpResponse;
+        try
+        {
+            httpResponse = await _httpClient.PostAsync(DolibarrIntegrationDefaults.OrderCompletedPath, requestContent);
+        }
+        catch (Exception exception) when (exception is OperationCanceledException or HttpRequestException)
+        {
+            //no external cancellation token is ever passed here, so any OperationCanceledException
+            //(TaskCanceledException is one) can only be the HttpClient.Timeout elapsing; anything else
+            //that can't reach the endpoint at all (DNS, refused connection, TLS failure) is HttpRequestException.
+            //Neither carries a response. Any other exception (e.g. a misconfigured client) is a bug, not a
+            //transport failure, and is left to propagate rather than being mislabeled as one
+            var reason = exception is OperationCanceledException
+                ? DolibarrApiFailureReason.Timeout
+                : DolibarrApiFailureReason.ConnectionFailure;
+
+            await LogFailureAsync(reason, request, statusCode: null, exception);
+            throw new DolibarrApiException(reason, exception);
+        }
+
         var responseString = await httpResponse.Content.ReadAsStringAsync();
 
         if (!httpResponse.IsSuccessStatusCode)
-            throw new DolibarrApiException(httpResponse.StatusCode, responseString);
+        {
+            var apiException = new DolibarrApiException(httpResponse.StatusCode, responseString);
+            await LogFailureAsync(apiException.Reason, request, httpResponse.StatusCode, exception: null);
+            throw apiException;
+        }
 
         return JsonConvert.DeserializeObject<OrderCompletedResponse>(responseString ?? string.Empty);
+    }
+
+    #endregion
+
+    #region Utilities
+
+    /// <summary>
+    /// Log a failed order-completed call with enough context to diagnose it without reproducing it -
+    /// the order, its lines, the endpoint and the outcome. Never logs the API token: it is only ever
+    /// held in a request header, which this never touches
+    /// </summary>
+    private async Task LogFailureAsync(DolibarrApiFailureReason reason, OrderCompletedRequest request,
+        HttpStatusCode? statusCode, Exception exception)
+    {
+        var items = string.Join(", ", request.Items.Select(item => $"productId={item.ProductId} qty={item.Quantity}"));
+        var status = statusCode.HasValue ? $"{(int)statusCode.Value} ({statusCode.Value})" : "n/a";
+
+        await _logger.ErrorAsync(
+            $"Dolibarr API call failed ({reason}): endpoint={DolibarrIntegrationDefaults.OrderCompletedPath}, " +
+            $"orderId={request.OrderId}, items=[{items}], status={status}",
+            exception);
     }
 
     #endregion

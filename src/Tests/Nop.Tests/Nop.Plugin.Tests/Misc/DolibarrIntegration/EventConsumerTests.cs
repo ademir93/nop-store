@@ -1,11 +1,13 @@
 using System.Net;
 using FluentAssertions;
+using Moq;
 using Newtonsoft.Json.Linq;
 using Nop.Core.Domain.Catalog;
 using Nop.Core.Domain.Orders;
 using Nop.Plugin.Misc.DolibarrIntegration;
 using Nop.Plugin.Misc.DolibarrIntegration.Services;
 using Nop.Services.Catalog;
+using Nop.Services.Logging;
 using Nop.Services.Orders;
 using Nop.Tests.Nop.Services.Tests;
 using NUnit.Framework;
@@ -252,7 +254,7 @@ public class EventConsumerTests : ServiceTest
 
     private EventConsumer CreateConsumer(DolibarrIntegrationSettings settings, FakeHttpMessageHandler handler)
     {
-        var dolibarrHttpClient = new DolibarrHttpClient(new HttpClient(handler), settings);
+        var dolibarrHttpClient = new DolibarrHttpClient(new HttpClient(handler), settings, new Mock<ILogger>().Object);
 
         return new EventConsumer(dolibarrHttpClient, settings, _orderService, _productAttributeParser, _productAttributeService);
     }

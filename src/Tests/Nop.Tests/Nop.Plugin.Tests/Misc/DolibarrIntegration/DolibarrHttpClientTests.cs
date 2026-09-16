@@ -1,11 +1,14 @@
 using System.Globalization;
 using System.Net;
 using FluentAssertions;
+using Moq;
 using Newtonsoft.Json.Linq;
+using Nop.Core.Domain.Customers;
 using Nop.Plugin.Misc.DolibarrIntegration;
 using Nop.Plugin.Misc.DolibarrIntegration.Domain.Api.Orders;
 using Nop.Plugin.Misc.DolibarrIntegration.Exceptions;
 using Nop.Plugin.Misc.DolibarrIntegration.Services;
+using Nop.Services.Logging;
 using NUnit.Framework;
 
 namespace Nop.Tests.Nop.Plugin.Tests.Misc.DolibarrIntegration;
@@ -13,11 +16,14 @@ namespace Nop.Tests.Nop.Plugin.Tests.Misc.DolibarrIntegration;
 [TestFixture]
 public class DolibarrHttpClientTests
 {
-    private static DolibarrHttpClient CreateClient(FakeHttpMessageHandler handler)
-    {
-        var settings = new DolibarrIntegrationSettings { Enabled = true, Url = "https://dolibarr.example.com/", Token = "token" };
+    //a distinctive value that must never leak into a log entry or an exception message
+    private const string SecretToken = "sekretni-dolibarr-token-12345";
 
-        return new DolibarrHttpClient(new HttpClient(handler), settings);
+    private static DolibarrHttpClient CreateClient(FakeHttpMessageHandler handler, Mock<ILogger> logger = null)
+    {
+        var settings = new DolibarrIntegrationSettings { Enabled = true, Url = "https://dolibarr.example.com/", Token = SecretToken };
+
+        return new DolibarrHttpClient(new HttpClient(handler), settings, (logger ?? new Mock<ILogger>()).Object);
     }
 
     [TestCase(null)]
@@ -31,9 +37,21 @@ public class DolibarrHttpClientTests
     {
         var settings = new DolibarrIntegrationSettings { Enabled = true, Url = url, Token = "token" };
 
-        Action act = () => _ = new DolibarrHttpClient(new HttpClient(new FakeHttpMessageHandler()), settings);
+        Action act = () => _ = new DolibarrHttpClient(new HttpClient(new FakeHttpMessageHandler()), settings, new Mock<ILogger>().Object);
 
         act.Should().NotThrow();
+    }
+
+    [Test]
+    public void ItSetsAnExplicitShortTimeoutRatherThanRelyingOnTheDefault()
+    {
+        var httpClient = new HttpClient(new FakeHttpMessageHandler());
+        var settings = new DolibarrIntegrationSettings { Enabled = true, Url = "https://dolibarr.example.com/", Token = "token" };
+
+        _ = new DolibarrHttpClient(httpClient, settings, new Mock<ILogger>().Object);
+
+        httpClient.Timeout.Should().Be(DolibarrIntegrationDefaults.RequestTimeout);
+        httpClient.Timeout.Should().BeLessThan(TimeSpan.FromSeconds(30));
     }
 
     [Test]
@@ -180,6 +198,141 @@ public class DolibarrHttpClientTests
         (await act.Should().ThrowAsync<DolibarrApiException>())
             .Which.Should().Match<DolibarrApiException>(ex =>
                 ex.StatusCode == statusCode && ex.ResponseBody.Contains("items is required"));
+    }
+
+    [TestCase(HttpStatusCode.Unauthorized, DolibarrApiFailureReason.AuthenticationRejected)]
+    [TestCase(HttpStatusCode.Forbidden, DolibarrApiFailureReason.AuthenticationRejected)]
+    [TestCase(HttpStatusCode.NotFound, DolibarrApiFailureReason.EndpointNotFound)]
+    [TestCase(HttpStatusCode.BadRequest, DolibarrApiFailureReason.RequestFailed)]
+    [TestCase(HttpStatusCode.InternalServerError, DolibarrApiFailureReason.RequestFailed)]
+    public async Task ItClassifiesAnAuthRejectionAndAMissingEndpointSeparatelyFromAnyOtherFailure(
+        HttpStatusCode statusCode, DolibarrApiFailureReason expectedReason)
+    {
+        var handler = new FakeHttpMessageHandler();
+        handler.EnqueueResponse(statusCode, "{\"error\":\"nope\"}");
+        var client = CreateClient(handler);
+
+        Func<Task> act = () => client.NotifyOrderCompletedAsync(new OrderCompletedRequest { OrderId = 1001 });
+
+        (await act.Should().ThrowAsync<DolibarrApiException>()).Which.Reason.Should().Be(expectedReason);
+    }
+
+    [Test]
+    public async Task ItClassifiesATimeoutSeparatelyFromAConnectionFailure()
+    {
+        var timeoutHandler = new FakeHttpMessageHandler();
+        timeoutHandler.EnqueueException(new TaskCanceledException("timed out", new TimeoutException()));
+        var timeoutClient = CreateClient(timeoutHandler);
+
+        Func<Task> timeoutAct = () => timeoutClient.NotifyOrderCompletedAsync(new OrderCompletedRequest { OrderId = 1001 });
+        (await timeoutAct.Should().ThrowAsync<DolibarrApiException>()).Which.Reason.Should().Be(DolibarrApiFailureReason.Timeout);
+
+        var connectionHandler = new FakeHttpMessageHandler();
+        connectionHandler.EnqueueException(new HttpRequestException("connection refused"));
+        var connectionClient = CreateClient(connectionHandler);
+
+        Func<Task> connectionAct = () => connectionClient.NotifyOrderCompletedAsync(new OrderCompletedRequest { OrderId = 1001 });
+        (await connectionAct.Should().ThrowAsync<DolibarrApiException>()).Which.Reason.Should().Be(DolibarrApiFailureReason.ConnectionFailure);
+    }
+
+    [Test]
+    public async Task ItLogsTheOrderTheLineTheEndpointAndTheStatusOnAFailedCall()
+    {
+        var handler = new FakeHttpMessageHandler();
+        handler.EnqueueResponse(HttpStatusCode.BadRequest, "{\"error\":\"items is required\"}");
+        var logger = new Mock<ILogger>();
+        var client = CreateClient(handler, logger);
+
+        Func<Task> act = () => client.NotifyOrderCompletedAsync(new OrderCompletedRequest
+        {
+            OrderId = 1001,
+            Items = [new OrderCompletedRequestItem { ProductId = 55, Quantity = 2 }]
+        });
+
+        await act.Should().ThrowAsync<DolibarrApiException>();
+
+        logger.Verify(l => l.ErrorAsync(
+            It.Is<string>(message =>
+                message.Contains("1001") &&
+                message.Contains("55") &&
+                message.Contains(DolibarrIntegrationDefaults.OrderCompletedPath) &&
+                message.Contains("400")),
+            It.IsAny<Exception>(),
+            It.IsAny<Customer>()), Times.Once);
+    }
+
+    [TestCase(HttpStatusCode.Unauthorized)]
+    public async Task ItLogsATimeoutAConnectionFailureAndAnAuthRejectionAsDistinctFromEachOther(HttpStatusCode authRejectionStatus)
+    {
+        var loggedMessages = new List<string>();
+        void Capture(Mock<ILogger> logger) =>
+            logger.Setup(l => l.ErrorAsync(It.IsAny<string>(), It.IsAny<Exception>(), It.IsAny<Customer>()))
+                .Callback<string, Exception, Customer>((message, _, _) => loggedMessages.Add(message))
+                .Returns(Task.CompletedTask);
+
+        var timeoutLogger = new Mock<ILogger>();
+        Capture(timeoutLogger);
+        var timeoutHandler = new FakeHttpMessageHandler();
+        timeoutHandler.EnqueueException(new TaskCanceledException("timed out", new TimeoutException()));
+        Func<Task> timeoutAct = () => CreateClient(timeoutHandler, timeoutLogger).NotifyOrderCompletedAsync(new OrderCompletedRequest { OrderId = 1001 });
+        await timeoutAct.Should().ThrowAsync<DolibarrApiException>();
+
+        var connectionLogger = new Mock<ILogger>();
+        Capture(connectionLogger);
+        var connectionHandler = new FakeHttpMessageHandler();
+        connectionHandler.EnqueueException(new HttpRequestException("connection refused"));
+        Func<Task> connectionAct = () => CreateClient(connectionHandler, connectionLogger).NotifyOrderCompletedAsync(new OrderCompletedRequest { OrderId = 1001 });
+        await connectionAct.Should().ThrowAsync<DolibarrApiException>();
+
+        var authLogger = new Mock<ILogger>();
+        Capture(authLogger);
+        var authHandler = new FakeHttpMessageHandler();
+        authHandler.EnqueueResponse(authRejectionStatus, "{\"error\":\"bad token\"}");
+        Func<Task> authAct = () => CreateClient(authHandler, authLogger).NotifyOrderCompletedAsync(new OrderCompletedRequest { OrderId = 1001 });
+        await authAct.Should().ThrowAsync<DolibarrApiException>();
+
+        loggedMessages.Should().HaveCount(3);
+        loggedMessages.Distinct().Should().HaveCount(3, "a timeout, a connection failure and an authentication rejection must read differently in the log");
+        loggedMessages[0].Should().Contain(nameof(DolibarrApiFailureReason.Timeout));
+        loggedMessages[1].Should().Contain(nameof(DolibarrApiFailureReason.ConnectionFailure));
+        loggedMessages[2].Should().Contain(nameof(DolibarrApiFailureReason.AuthenticationRejected));
+    }
+
+    [Test]
+    public async Task ItNeverLeaksTheApiTokenIntoALogEntryOrAnExceptionMessageOnAnyFailureMode()
+    {
+        var logger = new Mock<ILogger>();
+        var loggedText = new List<string>();
+        logger.Setup(l => l.ErrorAsync(It.IsAny<string>(), It.IsAny<Exception>(), It.IsAny<Customer>()))
+            .Callback<string, Exception, Customer>((message, exception, _) =>
+            {
+                loggedText.Add(message);
+                if (exception is not null)
+                    loggedText.Add(exception.ToString());
+            })
+            .Returns(Task.CompletedTask);
+
+        //a rejected call, a server error and a timeout - the three transport-seam scenarios this ticket requires
+        var rejectedHandler = new FakeHttpMessageHandler();
+        rejectedHandler.EnqueueResponse(HttpStatusCode.Unauthorized, "{\"error\":\"bad token\"}");
+        Func<Task> rejectedAct = () => CreateClient(rejectedHandler, logger).NotifyOrderCompletedAsync(new OrderCompletedRequest { OrderId = 1001 });
+        var rejectedException = (await rejectedAct.Should().ThrowAsync<DolibarrApiException>()).Which;
+
+        var serverErrorHandler = new FakeHttpMessageHandler();
+        serverErrorHandler.EnqueueResponse(HttpStatusCode.InternalServerError, "{\"error\":\"boom\"}");
+        Func<Task> serverErrorAct = () => CreateClient(serverErrorHandler, logger).NotifyOrderCompletedAsync(new OrderCompletedRequest { OrderId = 1001 });
+        var serverErrorException = (await serverErrorAct.Should().ThrowAsync<DolibarrApiException>()).Which;
+
+        var timeoutHandler = new FakeHttpMessageHandler();
+        timeoutHandler.EnqueueException(new TaskCanceledException("timed out", new TimeoutException()));
+        Func<Task> timeoutAct = () => CreateClient(timeoutHandler, logger).NotifyOrderCompletedAsync(new OrderCompletedRequest { OrderId = 1001 });
+        var timeoutException = (await timeoutAct.Should().ThrowAsync<DolibarrApiException>()).Which;
+
+        loggedText.Should().NotBeEmpty();
+        loggedText.Should().OnlyContain(text => !text.Contains(SecretToken));
+        rejectedException.Message.Should().NotContain(SecretToken);
+        serverErrorException.Message.Should().NotContain(SecretToken);
+        timeoutException.Message.Should().NotContain(SecretToken);
     }
 
     [Test]
