@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Rendering;
+using Nop.Core;
 using Nop.Plugin.Misc.DolibarrIntegration.Models;
 using Nop.Services.Configuration;
 using Nop.Services.Localization;
@@ -22,6 +23,7 @@ public class DolibarrIntegrationController : BasePluginController
     private readonly ILocalizationService _localizationService;
     private readonly INotificationService _notificationService;
     private readonly ISettingService _settingService;
+    private readonly IStoreContext _storeContext;
     private readonly IWarehouseService _warehouseService;
 
     #endregion
@@ -31,11 +33,13 @@ public class DolibarrIntegrationController : BasePluginController
     public DolibarrIntegrationController(ILocalizationService localizationService,
         INotificationService notificationService,
         ISettingService settingService,
+        IStoreContext storeContext,
         IWarehouseService warehouseService)
     {
         _localizationService = localizationService;
         _notificationService = notificationService;
         _settingService = settingService;
+        _storeContext = storeContext;
         _warehouseService = warehouseService;
     }
 
@@ -70,14 +74,27 @@ public class DolibarrIntegrationController : BasePluginController
     [CheckPermission(StandardPermission.Configuration.MANAGE_PLUGINS)]
     public async Task<IActionResult> Configure()
     {
-        var dolibarrIntegrationSettings = await _settingService.LoadSettingAsync<DolibarrIntegrationSettings>();
+        var storeId = await _storeContext.GetActiveStoreScopeConfigurationAsync();
+        var dolibarrIntegrationSettings = await _settingService.LoadSettingAsync<DolibarrIntegrationSettings>(storeId);
 
         var model = new ConfigurationModel
         {
+            ActiveStoreScopeConfiguration = storeId,
+            Enabled = dolibarrIntegrationSettings.Enabled,
             Url = dolibarrIntegrationSettings.Url,
             Token = dolibarrIntegrationSettings.Token,
-            WarehouseId = dolibarrIntegrationSettings.WarehouseId
+            WarehouseId = dolibarrIntegrationSettings.WarehouseId,
+            SizeAttributeName = dolibarrIntegrationSettings.SizeAttributeName
         };
+
+        if (storeId > 0)
+        {
+            model.Enabled_OverrideForStore = await _settingService.SettingExistsAsync(dolibarrIntegrationSettings, settings => settings.Enabled, storeId);
+            model.Url_OverrideForStore = await _settingService.SettingExistsAsync(dolibarrIntegrationSettings, settings => settings.Url, storeId);
+            model.Token_OverrideForStore = await _settingService.SettingExistsAsync(dolibarrIntegrationSettings, settings => settings.Token, storeId);
+            model.WarehouseId_OverrideForStore = await _settingService.SettingExistsAsync(dolibarrIntegrationSettings, settings => settings.WarehouseId, storeId);
+            model.SizeAttributeName_OverrideForStore = await _settingService.SettingExistsAsync(dolibarrIntegrationSettings, settings => settings.SizeAttributeName, storeId);
+        }
 
         await PrepareAvailableWarehousesAsync(model);
 
@@ -91,12 +108,22 @@ public class DolibarrIntegrationController : BasePluginController
         if (!ModelState.IsValid)
             return await Configure();
 
-        var dolibarrIntegrationSettings = await _settingService.LoadSettingAsync<DolibarrIntegrationSettings>();
+        var storeId = await _storeContext.GetActiveStoreScopeConfigurationAsync();
+        var dolibarrIntegrationSettings = await _settingService.LoadSettingAsync<DolibarrIntegrationSettings>(storeId);
+
+        dolibarrIntegrationSettings.Enabled = model.Enabled;
         dolibarrIntegrationSettings.Url = model.Url;
         dolibarrIntegrationSettings.Token = model.Token;
         dolibarrIntegrationSettings.WarehouseId = model.WarehouseId;
+        dolibarrIntegrationSettings.SizeAttributeName = model.SizeAttributeName;
 
-        await _settingService.SaveSettingAsync(dolibarrIntegrationSettings);
+        await _settingService.SaveSettingOverridablePerStoreAsync(dolibarrIntegrationSettings, settings => settings.Enabled, model.Enabled_OverrideForStore, storeId, false);
+        await _settingService.SaveSettingOverridablePerStoreAsync(dolibarrIntegrationSettings, settings => settings.Url, model.Url_OverrideForStore, storeId, false);
+        await _settingService.SaveSettingOverridablePerStoreAsync(dolibarrIntegrationSettings, settings => settings.Token, model.Token_OverrideForStore, storeId, false);
+        await _settingService.SaveSettingOverridablePerStoreAsync(dolibarrIntegrationSettings, settings => settings.WarehouseId, model.WarehouseId_OverrideForStore, storeId, false);
+        await _settingService.SaveSettingOverridablePerStoreAsync(dolibarrIntegrationSettings, settings => settings.SizeAttributeName, model.SizeAttributeName_OverrideForStore, storeId, false);
+
+        await _settingService.ClearCacheAsync();
 
         _notificationService.SuccessNotification(await _localizationService.GetResourceAsync("Admin.Plugins.Saved"));
 

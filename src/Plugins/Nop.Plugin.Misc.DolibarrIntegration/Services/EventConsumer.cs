@@ -14,6 +14,7 @@ public class EventConsumer : IConsumer<OrderPaidEvent>
     #region Fields
 
     protected readonly DolibarrHttpClient _dolibarrHttpClient;
+    protected readonly DolibarrIntegrationSettings _dolibarrIntegrationSettings;
     protected readonly IOrderService _orderService;
     protected readonly IProductAttributeParser _productAttributeParser;
     protected readonly IProductAttributeService _productAttributeService;
@@ -23,11 +24,13 @@ public class EventConsumer : IConsumer<OrderPaidEvent>
     #region Ctor
 
     public EventConsumer(DolibarrHttpClient dolibarrHttpClient,
+        DolibarrIntegrationSettings dolibarrIntegrationSettings,
         IOrderService orderService,
         IProductAttributeParser productAttributeParser,
         IProductAttributeService productAttributeService)
     {
         _dolibarrHttpClient = dolibarrHttpClient;
+        _dolibarrIntegrationSettings = dolibarrIntegrationSettings;
         _orderService = orderService;
         _productAttributeParser = productAttributeParser;
         _productAttributeService = productAttributeService;
@@ -44,6 +47,9 @@ public class EventConsumer : IConsumer<OrderPaidEvent>
     /// <returns>A task that represents the asynchronous operation</returns>
     public async Task HandleEventAsync(OrderPaidEvent eventMessage)
     {
+        if (!DolibarrHttpClient.IsConfigured(_dolibarrIntegrationSettings))
+            return;
+
         var orderItems = await _orderService.GetOrderItemsAsync(eventMessage.Order.Id);
 
         var lines = new List<OrderProductLine>();
@@ -67,13 +73,18 @@ public class EventConsumer : IConsumer<OrderPaidEvent>
         var attribute = string.Empty;
         var attributeValue = string.Empty;
 
-        var mapping = (await _productAttributeParser.ParseProductAttributeMappingsAsync(orderItem.AttributesXml)).FirstOrDefault();
-        if (mapping is not null)
+        var mappings = await _productAttributeParser.ParseProductAttributeMappingsAsync(orderItem.AttributesXml);
+        foreach (var mapping in mappings)
         {
-            attribute = (await _productAttributeService.GetProductAttributeByIdAsync(mapping.ProductAttributeId))?.Name;
+            var productAttribute = await _productAttributeService.GetProductAttributeByIdAsync(mapping.ProductAttributeId);
+            if (productAttribute is null ||
+                !string.Equals(productAttribute.Name, _dolibarrIntegrationSettings.SizeAttributeName, StringComparison.OrdinalIgnoreCase))
+                continue;
 
+            attribute = productAttribute.Name;
             attributeValue = (await _productAttributeParser
                 .ParseProductAttributeValuesAsync(orderItem.AttributesXml, mapping.Id)).FirstOrDefault()?.Name;
+            break;
         }
 
         return new OrderProductLine

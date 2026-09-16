@@ -52,7 +52,11 @@ public class DolibarrIntegrationPlugin : BasePlugin, IMiscPlugin
     /// <returns>A task that represents the asynchronous operation</returns>
     public override async Task InstallAsync()
     {
-        await _settingService.SaveSettingAsync(new DolibarrIntegrationSettings());
+        await _settingService.SaveSettingAsync(new DolibarrIntegrationSettings
+        {
+            Enabled = true,
+            SizeAttributeName = DolibarrIntegrationDefaults.DefaultSizeAttributeName
+        });
 
         if (await _scheduleTaskService.GetTaskByTypeAsync(DolibarrIntegrationDefaults.SyncProductsTask.Type) is null)
         {
@@ -69,12 +73,18 @@ public class DolibarrIntegrationPlugin : BasePlugin, IMiscPlugin
 
         await _localizationService.AddOrUpdateLocaleResourceAsync(new Dictionary<string, string>
         {
+            ["Plugins.Misc.DolibarrIntegration.Configuration.Fields.Enabled"] = "Enabled",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.Fields.Enabled.Hint"] = "Enable or disable sending paid orders to Dolibarr. While disabled, no data is sent and no configuration error can affect checkout.",
             ["Plugins.Misc.DolibarrIntegration.Configuration.Fields.Url"] = "URL",
             ["Plugins.Misc.DolibarrIntegration.Configuration.Fields.Url.Hint"] = "Enter the base URL of your Dolibarr instance API endpoint.",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.Fields.Url.NotAbsolute"] = "The URL must be a complete, absolute address, e.g. https://your-dolibarr-instance.example.com/",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.Fields.Url.InvalidScheme"] = "The URL must start with http:// or https://",
             ["Plugins.Misc.DolibarrIntegration.Configuration.Fields.Token"] = "API token",
             ["Plugins.Misc.DolibarrIntegration.Configuration.Fields.Token.Hint"] = "Enter the API token used to authenticate with the Dolibarr API.",
             ["Plugins.Misc.DolibarrIntegration.Configuration.Fields.WarehouseId"] = "Warehouse",
-            ["Plugins.Misc.DolibarrIntegration.Configuration.Fields.WarehouseId.Hint"] = "Select the nopCommerce warehouse to synchronize stock with Dolibarr."
+            ["Plugins.Misc.DolibarrIntegration.Configuration.Fields.WarehouseId.Hint"] = "Select the nopCommerce warehouse to synchronize stock with Dolibarr.",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.Fields.SizeAttributeName"] = "Size attribute name",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.Fields.SizeAttributeName.Hint"] = "Enter the name of the product attribute that represents size. Only this attribute is sent to Dolibarr when an order is paid."
         });
 
         await base.InstallAsync();

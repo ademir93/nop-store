@@ -11,6 +11,11 @@ public class DolibarrIntegrationDefaults
     public static string SystemName => "Misc.DolibarrIntegration";
 
     /// <summary>
+    /// Gets the default name of the product attribute that represents size
+    /// </summary>
+    public static string DefaultSizeAttributeName => "Veličina";
+
+    /// <summary>
     /// Gets a name, type and period (in seconds) of the product synchronization task
     /// </summary>
     public static (string Name, string Type, int Period) SyncProductsTask =>

@@ -7,12 +7,31 @@
     NopHtml.SetActiveMenuItemSystemName(DolibarrIntegrationDefaults.SystemName);
 }
 
+@await Component.InvokeAsync(typeof(StoreScopeConfigurationViewComponent))
+
 <form asp-controller="DolibarrIntegration" asp-action="Configure" method="post">
     <div class="cards-group">
         <div class="card card-default">
             <div class="card-body">
                 <div class="form-group row">
                     <div class="col-md-3">
+                        @if (Model.ActiveStoreScopeConfiguration > 0)
+                        {
+                            <nop-override-store-checkbox asp-for="Enabled_OverrideForStore" asp-input="Enabled" asp-store-scope="@Model.ActiveStoreScopeConfiguration" />
+                        }
+                        <nop-label asp-for="Enabled" />
+                    </div>
+                    <div class="col-md-9">
+                        <nop-editor asp-for="Enabled" />
+                        <span asp-validation-for="Enabled"></span>
+                    </div>
+                </div>
+                <div class="form-group row">
+                    <div class="col-md-3">
+                        @if (Model.ActiveStoreScopeConfiguration > 0)
+                        {
+                            <nop-override-store-checkbox asp-for="Url_OverrideForStore" asp-input="Url" asp-store-scope="@Model.ActiveStoreScopeConfiguration" />
+                        }
                         <nop-label asp-for="Url" />
                     </div>
                     <div class="col-md-9">
@@ -22,6 +41,10 @@
                 </div>
                 <div class="form-group row">
                     <div class="col-md-3">
+                        @if (Model.ActiveStoreScopeConfiguration > 0)
+                        {
+                            <nop-override-store-checkbox asp-for="Token_OverrideForStore" asp-input="Token" asp-store-scope="@Model.ActiveStoreScopeConfiguration" />
+                        }
                         <nop-label asp-for="Token" />
                     </div>
                     <div class="col-md-9">
@@ -31,11 +54,28 @@
                 </div>
                 <div class="form-group row">
                     <div class="col-md-3">
+                        @if (Model.ActiveStoreScopeConfiguration > 0)
+                        {
+                            <nop-override-store-checkbox asp-for="WarehouseId_OverrideForStore" asp-input="WarehouseId" asp-store-scope="@Model.ActiveStoreScopeConfiguration" />
+                        }
                         <nop-label asp-for="WarehouseId" />
                     </div>
                     <div class="col-md-9">
                         <nop-select asp-for="WarehouseId" asp-items="Model.AvailableWarehouses" />
                         <span asp-validation-for="WarehouseId"></span>
+                    </div>
+                </div>
+                <div class="form-group row">
+                    <div class="col-md-3">
+                        @if (Model.ActiveStoreScopeConfiguration > 0)
+                        {
+                            <nop-override-store-checkbox asp-for="SizeAttributeName_OverrideForStore" asp-input="SizeAttributeName" asp-store-scope="@Model.ActiveStoreScopeConfiguration" />
+                        }
+                        <nop-label asp-for="SizeAttributeName" />
+                    </div>
+                    <div class="col-md-9">
+                        <nop-editor asp-for="SizeAttributeName" />
+                        <span asp-validation-for="SizeAttributeName"></span>
                     </div>
                 </div>
                 <div class="form-group row">

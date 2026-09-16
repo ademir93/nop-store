@@ -8,6 +8,11 @@ namespace Nop.Plugin.Misc.DolibarrIntegration;
 public class DolibarrIntegrationSettings : ISettings
 {
     /// <summary>
+    /// Gets or sets a value indicating whether the integration is enabled
+    /// </summary>
+    public bool Enabled { get; set; }
+
+    /// <summary>
     /// Gets or sets the Dolibarr API URL
     /// </summary>
     public string Url { get; set; }
@@ -21,4 +26,9 @@ public class DolibarrIntegrationSettings : ISettings
     /// Gets or sets the id of the nopCommerce warehouse used for stock synchronization
     /// </summary>
     public int WarehouseId { get; set; }
+
+    /// <summary>
+    /// Gets or sets the name of the product attribute that represents size, sent to Dolibarr on order paid
+    /// </summary>
+    public string SizeAttributeName { get; set; }
 }

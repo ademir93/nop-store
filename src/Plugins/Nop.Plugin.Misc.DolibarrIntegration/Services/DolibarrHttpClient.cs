@@ -24,20 +24,50 @@ public class DolibarrHttpClient
 
     public DolibarrHttpClient(HttpClient httpClient, DolibarrIntegrationSettings dolibarrIntegrationSettings)
     {
-        var baseUrl = dolibarrIntegrationSettings.Url ?? string.Empty;
-        if (!baseUrl.EndsWith('/'))
-            baseUrl += "/";
+        _httpClient = httpClient;
+
+        //never throw from here: an empty, malformed or otherwise unusable base URL must not break
+        //whatever is being constructed (e.g. the order-paid event consumer), see IsConfigured
+        if (!IsValidBaseUrl(dolibarrIntegrationSettings?.Url, out var baseUri))
+            return;
+
+        var baseUrl = baseUri.AbsoluteUri.EndsWith('/') ? baseUri.AbsoluteUri : baseUri.AbsoluteUri + "/";
 
         httpClient.BaseAddress = new Uri(baseUrl);
         httpClient.DefaultRequestHeaders.Add(HeaderNames.Accept, MimeTypes.ApplicationJson);
-        httpClient.DefaultRequestHeaders.Add(DolibarrIntegrationDefaults.ApiKeyHeader, dolibarrIntegrationSettings.Token);
-
-        _httpClient = httpClient;
+        httpClient.DefaultRequestHeaders.Add(DolibarrIntegrationDefaults.ApiKeyHeader, dolibarrIntegrationSettings.Token ?? string.Empty);
     }
 
     #endregion
 
     #region Methods
+
+    /// <summary>
+    /// Get whether the given URL is a usable Dolibarr API base URL (absolute, http or https)
+    /// </summary>
+    /// <param name="url">The URL to validate</param>
+    /// <param name="baseUri">The parsed URI, when valid</param>
+    /// <returns>true if the URL is valid; otherwise false</returns>
+    public static bool IsValidBaseUrl(string url, out Uri baseUri)
+    {
+        baseUri = null;
+
+        return !string.IsNullOrWhiteSpace(url)
+            && Uri.TryCreate(url, UriKind.Absolute, out baseUri)
+            && (baseUri.Scheme == Uri.UriSchemeHttp || baseUri.Scheme == Uri.UriSchemeHttps);
+    }
+
+    /// <summary>
+    /// Get whether the integration is enabled and holds a usable base URL
+    /// </summary>
+    /// <param name="dolibarrIntegrationSettings">Plugin settings</param>
+    /// <returns>true if the integration is configured; otherwise false</returns>
+    public static bool IsConfigured(DolibarrIntegrationSettings dolibarrIntegrationSettings)
+    {
+        return dolibarrIntegrationSettings is not null
+            && dolibarrIntegrationSettings.Enabled
+            && IsValidBaseUrl(dolibarrIntegrationSettings.Url, out _);
+    }
 
     /// <summary>
     /// Get the Dolibarr connector status
