@@ -24,6 +24,12 @@ public class ConfigurationValidator : BaseNopValidator<ConfigurationModel>
             .Must(url => string.IsNullOrWhiteSpace(url) || DolibarrHttpClient.IsValidBaseUrl(url, out _))
             .WithMessageAwait(localizationService.GetResourceAsync("Plugins.Misc.DolibarrIntegration.Configuration.Fields.Url.InvalidScheme"))
             .When(model => string.IsNullOrWhiteSpace(model.Url) || Uri.TryCreate(model.Url, UriKind.Absolute, out _));
+
+        //an empty size attribute name would make every paid order with attributes fail to send once enabled
+        RuleFor(model => model.SizeAttributeName)
+            .NotEmpty()
+            .WithMessageAwait(localizationService.GetResourceAsync("Plugins.Misc.DolibarrIntegration.Configuration.Fields.SizeAttributeName.Required"))
+            .When(model => model.Enabled);
     }
 
     #endregion

@@ -87,7 +87,8 @@ public class DolibarrIntegrationPlugin : BasePlugin, IMiscPlugin
             ["Plugins.Misc.DolibarrIntegration.Configuration.Fields.WarehouseId"] = "Warehouse",
             ["Plugins.Misc.DolibarrIntegration.Configuration.Fields.WarehouseId.Hint"] = "Select the nopCommerce warehouse to synchronize stock with Dolibarr.",
             ["Plugins.Misc.DolibarrIntegration.Configuration.Fields.SizeAttributeName"] = "Size attribute name",
-            ["Plugins.Misc.DolibarrIntegration.Configuration.Fields.SizeAttributeName.Hint"] = "Enter the name of the product attribute that represents size. Only this attribute is sent to Dolibarr when an order is paid."
+            ["Plugins.Misc.DolibarrIntegration.Configuration.Fields.SizeAttributeName.Hint"] = "Enter the name of the product attribute that represents size. Only this attribute is sent to Dolibarr when an order is paid.",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.Fields.SizeAttributeName.Required"] = "The size attribute name cannot be empty while the integration is enabled: every paid order with product attributes would fail to send."
         });
 
         await base.InstallAsync();

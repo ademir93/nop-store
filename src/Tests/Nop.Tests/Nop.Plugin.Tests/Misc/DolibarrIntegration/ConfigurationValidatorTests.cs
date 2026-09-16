@@ -51,4 +51,28 @@ public class ConfigurationValidatorTests : ServiceTest
         var result = await _validator.ValidateAsync(new ConfigurationModel { Url = "ftp://dolibarr.example.com/" });
         result.IsValid.Should().BeFalse();
     }
+
+    [Test]
+    public async Task ItRejectsAnEmptySizeAttributeNameWhenEnabled()
+    {
+        var result = await _validator.ValidateAsync(new ConfigurationModel { Enabled = true, SizeAttributeName = string.Empty });
+        result.IsValid.Should().BeFalse();
+
+        result = await _validator.ValidateAsync(new ConfigurationModel { Enabled = true, SizeAttributeName = null });
+        result.IsValid.Should().BeFalse();
+    }
+
+    [Test]
+    public async Task ItAllowsAnEmptySizeAttributeNameWhenDisabled()
+    {
+        var result = await _validator.ValidateAsync(new ConfigurationModel { Enabled = false, SizeAttributeName = string.Empty });
+        result.IsValid.Should().BeTrue();
+    }
+
+    [Test]
+    public async Task ItAllowsANonEmptySizeAttributeNameWhenEnabled()
+    {
+        var result = await _validator.ValidateAsync(new ConfigurationModel { Enabled = true, SizeAttributeName = "Veličina" });
+        result.IsValid.Should().BeTrue();
+    }
 }

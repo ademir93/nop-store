@@ -6,6 +6,7 @@ using Nop.Core;
 using Nop.Plugin.Misc.DolibarrIntegration.Domain.Api.Orders;
 using Nop.Plugin.Misc.DolibarrIntegration.Domain.Api.Status;
 using Nop.Plugin.Misc.DolibarrIntegration.Domain.Api.Transfers;
+using Nop.Plugin.Misc.DolibarrIntegration.Exceptions;
 
 namespace Nop.Plugin.Misc.DolibarrIntegration.Services;
 
@@ -149,14 +150,23 @@ public class DolibarrHttpClient
     /// <summary>
     /// Notify Dolibarr that an order was completed (paid)
     /// </summary>
-    /// <param name="lines">Sold product lines</param>
-    /// <returns>The asynchronous task</returns>
-    public async Task NotifyOrderCompletedAsync(IList<OrderProductLine> lines)
+    /// <param name="request">The order and its sold product lines</param>
+    /// <returns>The asynchronous task whose result contains the response</returns>
+    /// <exception cref="DolibarrApiException">
+    /// A non-success response; <see cref="DolibarrApiException.StatusCode"/> distinguishes a rejected
+    /// request (400), a missing resource (404), a conflict (409) and any other failure
+    /// </exception>
+    public async Task<OrderCompletedResponse> NotifyOrderCompletedAsync(OrderCompletedRequest request)
     {
-        var requestContent = new StringContent(JsonConvert.SerializeObject(lines), Encoding.UTF8, MimeTypes.ApplicationJson);
+        var requestContent = new StringContent(JsonConvert.SerializeObject(request), Encoding.UTF8, MimeTypes.ApplicationJson);
 
         var httpResponse = await _httpClient.PostAsync(DolibarrIntegrationDefaults.OrderCompletedPath, requestContent);
-        httpResponse.EnsureSuccessStatusCode();
+        var responseString = await httpResponse.Content.ReadAsStringAsync();
+
+        if (!httpResponse.IsSuccessStatusCode)
+            throw new DolibarrApiException(httpResponse.StatusCode, responseString);
+
+        return JsonConvert.DeserializeObject<OrderCompletedResponse>(responseString ?? string.Empty);
     }
 
     #endregion

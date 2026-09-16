@@ -52,11 +52,21 @@ public class EventConsumer : IConsumer<OrderPaidEvent>
 
         var orderItems = await _orderService.GetOrderItemsAsync(eventMessage.Order.Id);
 
-        var lines = new List<OrderProductLine>();
+        var items = new List<OrderCompletedRequestItem>();
         foreach (var orderItem in orderItems)
-            lines.Add(await MapOrderItemAsync(orderItem));
+            items.Add(await MapOrderItemAsync(orderItem));
 
-        await _dolibarrHttpClient.NotifyOrderCompletedAsync(lines);
+        //the module rejects an empty items array outright; an order with nothing sellable sends nothing
+        if (items.Count == 0)
+            return;
+
+        //the response (already_completed, per-item stock) is read by the client and available here;
+        //nothing consumes it yet - wiring it into retry/observability is out of scope for this change
+        await _dolibarrHttpClient.NotifyOrderCompletedAsync(new OrderCompletedRequest
+        {
+            OrderId = eventMessage.Order.Id,
+            Items = items
+        });
     }
 
     #endregion
@@ -64,14 +74,18 @@ public class EventConsumer : IConsumer<OrderPaidEvent>
     #region Utilities
 
     /// <summary>
-    /// Map an order item to a Dolibarr order product line
+    /// Map an order item to a Dolibarr order completed request item
     /// </summary>
     /// <param name="orderItem">Order item</param>
-    /// <returns>The asynchronous task whose result contains the mapped line</returns>
-    protected async Task<OrderProductLine> MapOrderItemAsync(OrderItem orderItem)
+    /// <returns>The asynchronous task whose result contains the mapped item</returns>
+    /// <exception cref="InvalidOperationException">
+    /// The order item carries attributes but none is the configured size attribute, or the configured
+    /// size attribute matched but its selected value could not be resolved
+    /// </exception>
+    protected async Task<OrderCompletedRequestItem> MapOrderItemAsync(OrderItem orderItem)
     {
-        var attribute = string.Empty;
-        var attributeValue = string.Empty;
+        string attribute = null;
+        string attributeValue = null;
 
         var mappings = await _productAttributeParser.ParseProductAttributeMappingsAsync(orderItem.AttributesXml);
         foreach (var mapping in mappings)
@@ -87,9 +101,18 @@ public class EventConsumer : IConsumer<OrderPaidEvent>
             break;
         }
 
-        return new OrderProductLine
+        //a line carrying attributes must resolve a complete pair or fail loudly - silently sending no
+        //pair (when one was expected) or an attribute without its value risks the wrong variant match
+        if (mappings.Count > 0 && attribute is null)
+            throw new InvalidOperationException(
+                $"Order item {orderItem.Id} has attributes but none is the configured size attribute '{_dolibarrIntegrationSettings.SizeAttributeName}'");
+
+        if (attribute is not null && string.IsNullOrEmpty(attributeValue))
+            throw new InvalidOperationException(
+                $"Order item {orderItem.Id} matched the configured size attribute '{_dolibarrIntegrationSettings.SizeAttributeName}' but its selected value could not be resolved");
+
+        return new OrderCompletedRequestItem
         {
-            OrderId = orderItem.OrderId,
             ProductId = orderItem.ProductId,
             Attribute = attribute,
             AttributeValue = attributeValue,
