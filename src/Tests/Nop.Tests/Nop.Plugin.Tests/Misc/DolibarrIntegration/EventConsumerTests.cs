@@ -1,13 +1,12 @@
-using System.Net;
 using FluentAssertions;
-using Moq;
-using Newtonsoft.Json.Linq;
+using FluentMigrator.Runner;
 using Nop.Core.Domain.Catalog;
 using Nop.Core.Domain.Orders;
+using Nop.Data;
 using Nop.Plugin.Misc.DolibarrIntegration;
+using Nop.Plugin.Misc.DolibarrIntegration.Domain;
 using Nop.Plugin.Misc.DolibarrIntegration.Services;
 using Nop.Services.Catalog;
-using Nop.Services.Logging;
 using Nop.Services.Orders;
 using Nop.Tests.Nop.Services.Tests;
 using NUnit.Framework;
@@ -18,6 +17,7 @@ namespace Nop.Tests.Nop.Plugin.Tests.Misc.DolibarrIntegration;
 public class EventConsumerTests : ServiceTest
 {
     private IOrderService _orderService;
+    private PendingPushService _pendingPushService;
     private IProductAttributeParser _productAttributeParser;
     private IProductAttributeService _productAttributeService;
 
@@ -39,9 +39,12 @@ public class EventConsumerTests : ServiceTest
     [OneTimeSetUp]
     public async Task SetUpAsync()
     {
+        PendingPushTestSchema.EnsureCreated(GetService<IMigrationRunner>());
+
         _orderService = GetService<IOrderService>();
         _productAttributeParser = GetService<IProductAttributeParser>();
         _productAttributeService = GetService<IProductAttributeService>();
+        _pendingPushService = new PendingPushService(GetService<IRepository<PendingPush>>());
 
         var productService = GetService<IProductService>();
 
@@ -252,29 +255,25 @@ public class EventConsumerTests : ServiceTest
         });
     }
 
-    private EventConsumer CreateConsumer(DolibarrIntegrationSettings settings, FakeHttpMessageHandler handler)
+    private EventConsumer CreateConsumer(DolibarrIntegrationSettings settings)
     {
-        var dolibarrHttpClient = new DolibarrHttpClient(new HttpClient(handler), settings, new Mock<ILogger>().Object);
-
-        return new EventConsumer(dolibarrHttpClient, settings, _orderService, _productAttributeParser, _productAttributeService);
+        return new EventConsumer(settings, _orderService, _pendingPushService, _productAttributeParser, _productAttributeService);
     }
 
     [Test]
     public async Task ItDoesNotThrowWhenUnconfigured()
     {
-        var handler = new FakeHttpMessageHandler();
-        var consumer = CreateConsumer(new DolibarrIntegrationSettings(), handler);
+        var consumer = CreateConsumer(new DolibarrIntegrationSettings());
 
         Func<Task> act = () => consumer.HandleEventAsync(new OrderPaidEvent(_order));
 
         await act.Should().NotThrowAsync();
-        handler.Requests.Should().BeEmpty();
+        (await _pendingPushService.GetPendingPushesByOrderIdAsync(_order.Id)).Should().BeEmpty();
     }
 
     [Test]
     public async Task ItDoesNotThrowWhenDisabled()
     {
-        var handler = new FakeHttpMessageHandler();
         var settings = new DolibarrIntegrationSettings
         {
             Enabled = false,
@@ -282,18 +281,17 @@ public class EventConsumerTests : ServiceTest
             Token = "token",
             SizeAttributeName = "Veličina"
         };
-        var consumer = CreateConsumer(settings, handler);
+        var consumer = CreateConsumer(settings);
 
         Func<Task> act = () => consumer.HandleEventAsync(new OrderPaidEvent(_order));
 
         await act.Should().NotThrowAsync();
-        handler.Requests.Should().BeEmpty();
+        (await _pendingPushService.GetPendingPushesByOrderIdAsync(_order.Id)).Should().BeEmpty();
     }
 
     [Test]
     public async Task ItDoesNotThrowWhenUrlIsEmpty()
     {
-        var handler = new FakeHttpMessageHandler();
         var settings = new DolibarrIntegrationSettings
         {
             Enabled = true,
@@ -301,18 +299,17 @@ public class EventConsumerTests : ServiceTest
             Token = "token",
             SizeAttributeName = "Veličina"
         };
-        var consumer = CreateConsumer(settings, handler);
+        var consumer = CreateConsumer(settings);
 
         Func<Task> act = () => consumer.HandleEventAsync(new OrderPaidEvent(_order));
 
         await act.Should().NotThrowAsync();
-        handler.Requests.Should().BeEmpty();
+        (await _pendingPushService.GetPendingPushesByOrderIdAsync(_order.Id)).Should().BeEmpty();
     }
 
     [Test]
     public async Task ItDoesNotThrowWhenUrlHasNoScheme()
     {
-        var handler = new FakeHttpMessageHandler();
         var settings = new DolibarrIntegrationSettings
         {
             Enabled = true,
@@ -320,18 +317,17 @@ public class EventConsumerTests : ServiceTest
             Token = "token",
             SizeAttributeName = "Veličina"
         };
-        var consumer = CreateConsumer(settings, handler);
+        var consumer = CreateConsumer(settings);
 
         Func<Task> act = () => consumer.HandleEventAsync(new OrderPaidEvent(_order));
 
         await act.Should().NotThrowAsync();
-        handler.Requests.Should().BeEmpty();
+        (await _pendingPushService.GetPendingPushesByOrderIdAsync(_order.Id)).Should().BeEmpty();
     }
 
     [Test]
-    public async Task ItSendsOnlyTheConfiguredSizeAttributeWhenConfigured()
+    public async Task ItQueuesOnlyTheConfiguredSizeAttributeWhenConfiguredAndMakesNoOutboundCall()
     {
-        var handler = new FakeHttpMessageHandler();
         var settings = new DolibarrIntegrationSettings
         {
             Enabled = true,
@@ -339,98 +335,92 @@ public class EventConsumerTests : ServiceTest
             Token = "token",
             SizeAttributeName = "Veličina"
         };
-        var consumer = CreateConsumer(settings, handler);
+        var consumer = CreateConsumer(settings);
 
         await consumer.HandleEventAsync(new OrderPaidEvent(_order));
 
-        handler.Requests.Should().HaveCount(1);
-        var request = handler.Requests[0];
-        request.Uri.AbsoluteUri.Should().Be("https://dolibarr.example.com/api/index.php/nopcommerce/order_completed");
-
         var orderItem = (await _orderService.GetOrderItemsAsync(_order.Id)).Single();
+        var pendingPushes = await _pendingPushService.GetPendingPushesByOrderIdAsync(_order.Id);
 
-        var body = JObject.Parse(request.Body);
-        JToken.DeepEquals(body, JObject.Parse($$"""
-            {
-              "orderid": {{_order.Id}},
-              "items": [
-                { "productid": {{orderItem.ProductId}}, "attribute": "Veličina", "attributeValue": "M", "quantity": 2 }
-              ]
-            }
-            """)).Should().BeTrue();
+        pendingPushes.Should().ContainSingle();
+        var pendingPush = pendingPushes[0];
+        pendingPush.OrderItemId.Should().Be(orderItem.Id);
+        pendingPush.ProductId.Should().Be(orderItem.ProductId);
+        pendingPush.Attribute.Should().Be("Veličina");
+        pendingPush.AttributeValue.Should().Be("M");
+        pendingPush.Quantity.Should().Be(2);
+        pendingPush.State.Should().Be(PendingPushState.Pending);
+        pendingPush.MovementType.Should().Be(PendingPushMovementType.Sale);
     }
 
     [Test]
-    public async Task ItSendsNoAttributePairForALineWithNoAttributes()
+    public async Task ItQueuesNoAttributePairForALineWithNoAttributes()
     {
-        var handler = new FakeHttpMessageHandler();
-        var consumer = CreateConsumer(ConfiguredSettings, handler);
+        var consumer = CreateConsumer(ConfiguredSettings);
 
         await consumer.HandleEventAsync(new OrderPaidEvent(_orderWithNoAttributes));
 
-        handler.Requests.Should().HaveCount(1);
-        var body = JObject.Parse(handler.Requests[0].Body);
-        var item = (JObject)body["items"]![0];
-        item.Property("attribute").Should().BeNull();
-        item.Property("attributeValue").Should().BeNull();
+        var pendingPushes = await _pendingPushService.GetPendingPushesByOrderIdAsync(_orderWithNoAttributes.Id);
+        pendingPushes.Should().ContainSingle();
+        pendingPushes[0].Attribute.Should().BeNull();
+        pendingPushes[0].AttributeValue.Should().BeNull();
     }
 
     [Test]
     public async Task ItFailsLoudlyWhenALineHasAttributesButNoneIsTheConfiguredSizeAttribute()
     {
-        var handler = new FakeHttpMessageHandler();
-        var consumer = CreateConsumer(ConfiguredSettings, handler);
+        var consumer = CreateConsumer(ConfiguredSettings);
 
         Func<Task> act = () => consumer.HandleEventAsync(new OrderPaidEvent(_orderMissingTheSizeAttribute));
 
         await act.Should().ThrowAsync<InvalidOperationException>();
-        handler.Requests.Should().BeEmpty();
+        (await _pendingPushService.GetPendingPushesByOrderIdAsync(_orderMissingTheSizeAttribute.Id)).Should().BeEmpty();
     }
 
     [Test]
     public async Task ItFailsLoudlyWhenTheConfiguredSizeAttributeMatchesButItsValueCannotBeResolved()
     {
-        var handler = new FakeHttpMessageHandler();
-        var consumer = CreateConsumer(ConfiguredSettings, handler);
+        var consumer = CreateConsumer(ConfiguredSettings);
 
         Func<Task> act = () => consumer.HandleEventAsync(new OrderPaidEvent(_orderWithAnUnresolvedSizeValue));
 
         await act.Should().ThrowAsync<InvalidOperationException>();
-        handler.Requests.Should().BeEmpty();
+        (await _pendingPushService.GetPendingPushesByOrderIdAsync(_orderWithAnUnresolvedSizeValue.Id)).Should().BeEmpty();
     }
 
     [Test]
-    public async Task ItSendsNothingForAnOrderWithNoSellableItems()
+    public async Task ItQueuesNothingForAnOrderWithNoSellableItems()
     {
-        var handler = new FakeHttpMessageHandler();
-        var consumer = CreateConsumer(ConfiguredSettings, handler);
+        var consumer = CreateConsumer(ConfiguredSettings);
 
         await consumer.HandleEventAsync(new OrderPaidEvent(_orderWithNoItems));
 
-        handler.Requests.Should().BeEmpty();
+        (await _pendingPushService.GetPendingPushesByOrderIdAsync(_orderWithNoItems.Id)).Should().BeEmpty();
     }
 
     [Test]
-    public async Task ItSendsTheFullOutboundBodyForAMultiLineOrder()
+    public async Task ItQueuesARowPerLineForAMultiLineOrder()
     {
-        var handler = new FakeHttpMessageHandler();
-        var consumer = CreateConsumer(ConfiguredSettings, handler);
+        var consumer = CreateConsumer(ConfiguredSettings);
 
         await consumer.HandleEventAsync(new OrderPaidEvent(_orderWithMultipleLines));
 
-        handler.Requests.Should().HaveCount(1);
-        var body = JObject.Parse(handler.Requests[0].Body);
-
         var orderItems = (await _orderService.GetOrderItemsAsync(_orderWithMultipleLines.Id)).OrderBy(item => item.Id).ToList();
+        var pendingPushes = (await _pendingPushService.GetPendingPushesByOrderIdAsync(_orderWithMultipleLines.Id))
+            .OrderBy(pendingPush => pendingPush.OrderItemId).ToList();
 
-        JToken.DeepEquals(body, JObject.Parse($$"""
-            {
-              "orderid": {{_orderWithMultipleLines.Id}},
-              "items": [
-                { "productid": {{orderItems[0].ProductId}}, "attribute": "Veličina", "attributeValue": "M", "quantity": 3 },
-                { "productid": {{orderItems[1].ProductId}}, "quantity": 1 }
-              ]
-            }
-            """)).Should().BeTrue();
+        pendingPushes.Should().HaveCount(2);
+
+        pendingPushes[0].OrderItemId.Should().Be(orderItems[0].Id);
+        pendingPushes[0].ProductId.Should().Be(orderItems[0].ProductId);
+        pendingPushes[0].Attribute.Should().Be("Veličina");
+        pendingPushes[0].AttributeValue.Should().Be("M");
+        pendingPushes[0].Quantity.Should().Be(3);
+
+        pendingPushes[1].OrderItemId.Should().Be(orderItems[1].Id);
+        pendingPushes[1].ProductId.Should().Be(orderItems[1].ProductId);
+        pendingPushes[1].Attribute.Should().BeNull();
+        pendingPushes[1].AttributeValue.Should().BeNull();
+        pendingPushes[1].Quantity.Should().Be(1);
     }
 }

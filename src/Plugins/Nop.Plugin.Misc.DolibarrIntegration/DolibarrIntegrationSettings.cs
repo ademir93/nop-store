@@ -31,4 +31,9 @@ public class DolibarrIntegrationSettings : ISettings
     /// Gets or sets the name of the product attribute that represents size, sent to Dolibarr on order paid
     /// </summary>
     public string SizeAttributeName { get; set; }
+
+    /// <summary>
+    /// Gets or sets the maximum number of orders drained to Dolibarr per scheduled run
+    /// </summary>
+    public int DrainBatchSize { get; set; }
 }

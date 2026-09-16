@@ -22,6 +22,17 @@ public class DolibarrIntegrationDefaults
         ("sync_products", "Nop.Plugin.Misc.DolibarrIntegration.Services.SyncProductsTask", 300);
 
     /// <summary>
+    /// Gets a name, type and period (in seconds) of the task that drains pending pushes to Dolibarr
+    /// </summary>
+    public static (string Name, string Type, int Period) DrainPendingPushesTask =>
+        ("drain_pending_pushes", "Nop.Plugin.Misc.DolibarrIntegration.Services.DrainPendingPushesTask", 300);
+
+    /// <summary>
+    /// Gets the default number of orders drained to Dolibarr per scheduled run
+    /// </summary>
+    public static int DefaultDrainBatchSize => 50;
+
+    /// <summary>
     /// Gets a name of the HTTP header used to pass the Dolibarr API key
     /// </summary>
     public static string ApiKeyHeader => "DOLAPIKEY";

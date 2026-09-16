@@ -1,5 +1,5 @@
 using Nop.Core.Domain.Orders;
-using Nop.Plugin.Misc.DolibarrIntegration.Domain.Api.Orders;
+using Nop.Plugin.Misc.DolibarrIntegration.Domain;
 using Nop.Services.Catalog;
 using Nop.Services.Events;
 using Nop.Services.Orders;
@@ -13,9 +13,9 @@ public class EventConsumer : IConsumer<OrderPaidEvent>
 {
     #region Fields
 
-    protected readonly DolibarrHttpClient _dolibarrHttpClient;
     protected readonly DolibarrIntegrationSettings _dolibarrIntegrationSettings;
     protected readonly IOrderService _orderService;
+    protected readonly PendingPushService _pendingPushService;
     protected readonly IProductAttributeParser _productAttributeParser;
     protected readonly IProductAttributeService _productAttributeService;
 
@@ -23,15 +23,15 @@ public class EventConsumer : IConsumer<OrderPaidEvent>
 
     #region Ctor
 
-    public EventConsumer(DolibarrHttpClient dolibarrHttpClient,
-        DolibarrIntegrationSettings dolibarrIntegrationSettings,
+    public EventConsumer(DolibarrIntegrationSettings dolibarrIntegrationSettings,
         IOrderService orderService,
+        PendingPushService pendingPushService,
         IProductAttributeParser productAttributeParser,
         IProductAttributeService productAttributeService)
     {
-        _dolibarrHttpClient = dolibarrHttpClient;
         _dolibarrIntegrationSettings = dolibarrIntegrationSettings;
         _orderService = orderService;
+        _pendingPushService = pendingPushService;
         _productAttributeParser = productAttributeParser;
         _productAttributeService = productAttributeService;
     }
@@ -52,21 +52,17 @@ public class EventConsumer : IConsumer<OrderPaidEvent>
 
         var orderItems = await _orderService.GetOrderItemsAsync(eventMessage.Order.Id);
 
-        var items = new List<OrderCompletedRequestItem>();
+        var pendingPushes = new List<PendingPush>();
         foreach (var orderItem in orderItems)
-            items.Add(await MapOrderItemAsync(orderItem));
+            pendingPushes.Add(await MapOrderItemAsync(orderItem));
 
-        //the module rejects an empty items array outright; an order with nothing sellable sends nothing
-        if (items.Count == 0)
+        //an order with nothing sellable queues nothing
+        if (pendingPushes.Count == 0)
             return;
 
-        //the response (already_completed, per-item stock) is read by the client and available here;
-        //nothing consumes it yet - wiring it into retry/observability is out of scope for this change
-        await _dolibarrHttpClient.NotifyOrderCompletedAsync(new OrderCompletedRequest
-        {
-            OrderId = eventMessage.Order.Id,
-            Items = items
-        });
+        //queue the sale and return - delivery to Dolibarr is the drain task's job, not this consumer's;
+        //no outbound call is made here, so an ERP outage or a slow response can never affect checkout
+        await _pendingPushService.InsertPendingPushesAsync(pendingPushes);
     }
 
     #endregion
@@ -74,15 +70,15 @@ public class EventConsumer : IConsumer<OrderPaidEvent>
     #region Utilities
 
     /// <summary>
-    /// Map an order item to a Dolibarr order completed request item
+    /// Map an order item to a pending push row
     /// </summary>
     /// <param name="orderItem">Order item</param>
-    /// <returns>The asynchronous task whose result contains the mapped item</returns>
+    /// <returns>The asynchronous task whose result contains the mapped row</returns>
     /// <exception cref="InvalidOperationException">
     /// The order item carries attributes but none is the configured size attribute, or the configured
     /// size attribute matched but its selected value could not be resolved
     /// </exception>
-    protected async Task<OrderCompletedRequestItem> MapOrderItemAsync(OrderItem orderItem)
+    protected async Task<PendingPush> MapOrderItemAsync(OrderItem orderItem)
     {
         string attribute = null;
         string attributeValue = null;
@@ -107,16 +103,21 @@ public class EventConsumer : IConsumer<OrderPaidEvent>
             throw new InvalidOperationException(
                 $"Order item {orderItem.Id} has attributes but none is the configured size attribute '{_dolibarrIntegrationSettings.SizeAttributeName}'");
 
-        if (attribute is not null && string.IsNullOrEmpty(attributeValue))
+        if (attribute is not null && string.IsNullOrWhiteSpace(attributeValue))
             throw new InvalidOperationException(
                 $"Order item {orderItem.Id} matched the configured size attribute '{_dolibarrIntegrationSettings.SizeAttributeName}' but its selected value could not be resolved");
 
-        return new OrderCompletedRequestItem
+        return new PendingPush
         {
+            OrderItemId = orderItem.Id,
+            OrderId = orderItem.OrderId,
+            MovementType = PendingPushMovementType.Sale,
+            Quantity = orderItem.Quantity,
             ProductId = orderItem.ProductId,
             Attribute = attribute,
             AttributeValue = attributeValue,
-            Quantity = orderItem.Quantity
+            State = PendingPushState.Pending,
+            CreatedOnUtc = DateTime.UtcNow
         };
     }
 

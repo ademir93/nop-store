@@ -55,7 +55,8 @@ public class DolibarrIntegrationPlugin : BasePlugin, IMiscPlugin
         await _settingService.SaveSettingAsync(new DolibarrIntegrationSettings
         {
             Enabled = true,
-            SizeAttributeName = DolibarrIntegrationDefaults.DefaultSizeAttributeName
+            SizeAttributeName = DolibarrIntegrationDefaults.DefaultSizeAttributeName,
+            DrainBatchSize = DolibarrIntegrationDefaults.DefaultDrainBatchSize
         });
 
         if (await _scheduleTaskService.GetTaskByTypeAsync(DolibarrIntegrationDefaults.SyncProductsTask.Type) is null)
@@ -71,6 +72,19 @@ public class DolibarrIntegrationPlugin : BasePlugin, IMiscPlugin
                 Name = DolibarrIntegrationDefaults.SyncProductsTask.Name,
                 Type = DolibarrIntegrationDefaults.SyncProductsTask.Type,
                 Seconds = DolibarrIntegrationDefaults.SyncProductsTask.Period
+            });
+        }
+
+        if (await _scheduleTaskService.GetTaskByTypeAsync(DolibarrIntegrationDefaults.DrainPendingPushesTask.Type) is null)
+        {
+            await _scheduleTaskService.InsertTaskAsync(new()
+            {
+                Enabled = true,
+                StopOnError = false,
+                LastEnabledUtc = DateTime.UtcNow,
+                Name = DolibarrIntegrationDefaults.DrainPendingPushesTask.Name,
+                Type = DolibarrIntegrationDefaults.DrainPendingPushesTask.Type,
+                Seconds = DolibarrIntegrationDefaults.DrainPendingPushesTask.Period
             });
         }
 
@@ -105,6 +119,10 @@ public class DolibarrIntegrationPlugin : BasePlugin, IMiscPlugin
         var scheduleTask = await _scheduleTaskService.GetTaskByTypeAsync(DolibarrIntegrationDefaults.SyncProductsTask.Type);
         if (scheduleTask is not null)
             await _scheduleTaskService.DeleteTaskAsync(scheduleTask);
+
+        var drainTask = await _scheduleTaskService.GetTaskByTypeAsync(DolibarrIntegrationDefaults.DrainPendingPushesTask.Type);
+        if (drainTask is not null)
+            await _scheduleTaskService.DeleteTaskAsync(drainTask);
 
         await _localizationService.DeleteLocaleResourcesAsync("Plugins.Misc.DolibarrIntegration");
 

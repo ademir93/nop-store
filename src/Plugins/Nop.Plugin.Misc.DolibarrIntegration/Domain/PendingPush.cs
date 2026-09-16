@@ -1,0 +1,91 @@
+using Nop.Core;
+
+namespace Nop.Plugin.Misc.DolibarrIntegration.Domain;
+
+/// <summary>
+/// Represents a sold (or otherwise moved) product line queued for delivery to Dolibarr. A row is written
+/// when the triggering order event happens and is only removed from the drain's attention once Dolibarr
+/// has confirmed it - a restart or an ERP outage never loses it
+/// </summary>
+public class PendingPush : BaseEntity
+{
+    /// <summary>
+    /// Gets or sets the order item identifier this row was raised for
+    /// </summary>
+    public int OrderItemId { get; set; }
+
+    /// <summary>
+    /// Gets or sets the order identifier; the drain groups rows by this value, since Dolibarr's
+    /// order_completed endpoint accepts one order and all its sold lines per call
+    /// </summary>
+    public int OrderId { get; set; }
+
+    /// <summary>
+    /// Gets or sets the movement type identifier
+    /// </summary>
+    public int MovementTypeId { get; set; }
+
+    /// <summary>
+    /// Gets or sets the sold quantity
+    /// </summary>
+    public int Quantity { get; set; }
+
+    /// <summary>
+    /// Gets or sets the nopCommerce product id, resolved on the Dolibarr side through the
+    /// nopcommerce_external_id product extrafield
+    /// </summary>
+    public int ProductId { get; set; }
+
+    /// <summary>
+    /// Gets or sets the configured size attribute name (e.g. Veličina); null when the line has no attributes
+    /// </summary>
+    public string Attribute { get; set; }
+
+    /// <summary>
+    /// Gets or sets the sold value of <see cref="Attribute"/>; null when the line has no attributes
+    /// </summary>
+    public string AttributeValue { get; set; }
+
+    /// <summary>
+    /// Gets or sets the state identifier
+    /// </summary>
+    public int StateId { get; set; }
+
+    /// <summary>
+    /// Gets or sets the number of delivery attempts made so far
+    /// </summary>
+    public int AttemptCount { get; set; }
+
+    /// <summary>
+    /// Gets or sets the date and time (UTC) of the last delivery attempt; null before the first attempt
+    /// </summary>
+    public DateTime? LastAttemptOnUtc { get; set; }
+
+    /// <summary>
+    /// Gets or sets the reason the last attempt failed; null when there has been no failure yet
+    /// </summary>
+    public string LastError { get; set; }
+
+    /// <summary>
+    /// Gets or sets the date and time (UTC) the row was queued
+    /// </summary>
+    public DateTime CreatedOnUtc { get; set; }
+
+    /// <summary>
+    /// Gets or sets the movement type
+    /// </summary>
+    public PendingPushMovementType MovementType
+    {
+        get => (PendingPushMovementType)MovementTypeId;
+        set => MovementTypeId = (int)value;
+    }
+
+    /// <summary>
+    /// Gets or sets the state
+    /// </summary>
+    public PendingPushState State
+    {
+        get => (PendingPushState)StateId;
+        set => StateId = (int)value;
+    }
+}

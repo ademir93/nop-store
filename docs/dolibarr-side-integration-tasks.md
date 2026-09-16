@@ -26,22 +26,26 @@ module is built and **enabled**
 
 The nopCommerce plugin is a **partial skeleton**, not a finished client. Concretely:
 
-- **Only one call is live today**: `POST api/index.php/nopcommerce/order_completed`, fired
-  synchronously when an order is marked Paid. Everything else below is wired in the C# client but has
-  **no caller** — dead code, unreachable until nopCommerce-side work resumes.
+- **Only one call is live today**: `POST api/index.php/nopcommerce/order_completed`. Everything else
+  below is wired in the C# client but has **no caller** — dead code, unreachable until nopCommerce-side
+  work resumes.
 - **The "open decision" below is resolved.** `order_completed` is the endpoint of record.
   `POST /sales` was never called from nopCommerce and its client-side C# models
   (`SalesSyncRequest`/`SalesSyncResponse` and friends) have been **deleted from the codebase** — no
   code path can call it anymore. Do not build `/sales`; see the note under "Endpoints to build"
   below.
-- The nopCommerce side still sends **no idempotency key of its own** and does **not retry** — a
-  failed push (timeout, 4xx, 5xx) is logged and dropped, there is no queue and no re-send. It does,
-  as of this update, distinguish a 400/404/409 response from other failures internally (three
-  distinct C# exception types), but nothing currently *acts* on that distinction — no retry or
-  compensating logic is wired to it yet, so behaviorally a 400 and a 500 are both still "logged and
-  dropped" today. **Build the Dolibarr endpoint idempotent and defensive regardless** — the module's
-  own `orderid`-keyed idempotency (`already_completed`, see endpoint 5) is what actually protects
-  against duplicate stock decrements, since nopCommerce can't be trusted not to redeliver.
+- **The call is queued, not synchronous, and nopCommerce now retries.** Marking an order Paid no
+  longer calls this endpoint directly — it writes the sold lines to a local pending-push table and
+  returns immediately. A scheduled task drains that table in batches (every 5 minutes by default) and
+  calls `order_completed` once per order, with all of that order's lines in one request. A failed call
+  (timeout, 4xx, 5xx) leaves the order's rows queued and they are retried on every subsequent run,
+  indefinitely — there is currently no attempt ceiling and no dead-letter state, so **a permanently
+  rejecting response (e.g. a product Dolibarr can never resolve) will be redelivered forever** until
+  someone fixes the underlying data and it succeeds. nopCommerce still sends **no idempotency key of
+  its own** beyond `orderid` itself — repeated delivery of the same order is expected and normal, not
+  just a failure edge case. **Build the Dolibarr endpoint idempotent and defensive regardless** — the
+  module's own `orderid`-keyed idempotency (`already_completed`, see endpoint 5) is what actually
+  protects against duplicate stock decrements on every one of these redeliveries.
 - **One failing line now aborts the whole order's push, not just that line.** If any sold line in a
   paid order carries product attributes but none of them is the configured "size" attribute,
   nopCommerce throws before it sends anything for that order — a previously-good line in the same

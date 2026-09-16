@@ -1,0 +1,17 @@
+namespace Nop.Plugin.Misc.DolibarrIntegration.Domain;
+
+/// <summary>
+/// Represents the state of a pending Dolibarr push
+/// </summary>
+public enum PendingPushState
+{
+    /// <summary>
+    /// Not yet sent, or a previous attempt failed; the next drain will retry it
+    /// </summary>
+    Pending = 10,
+
+    /// <summary>
+    /// Confirmed by Dolibarr, either applied or reported as already applied; the drain will not touch it again
+    /// </summary>
+    Sent = 20
+}
