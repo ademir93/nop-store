@@ -20,6 +20,7 @@ public class NopStartup : INopStartup
     public void ConfigureServices(IServiceCollection services, IConfiguration configuration)
     {
         services.AddHttpClient<DolibarrHttpClient>().WithProxy();
+        services.AddHttpClient(DolibarrIntegrationDefaults.TestConnectionHttpClientName).WithProxy();
         services.AddScoped<PendingPushService>();
     }
 

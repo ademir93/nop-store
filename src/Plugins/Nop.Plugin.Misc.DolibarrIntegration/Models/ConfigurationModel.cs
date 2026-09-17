@@ -36,4 +36,12 @@ public record ConfigurationModel : BaseNopModel, ISettingsModel
     public bool SizeAttributeName_OverrideForStore { get; set; }
 
     public IList<SelectListItem> AvailableWarehouses { get; set; } = new List<SelectListItem>();
+
+    public string LastSuccessfulPushOn { get; set; }
+
+    public int PendingCount { get; set; }
+
+    public int FailedCount { get; set; }
+
+    public IList<PendingPushFailureModel> RecentFailures { get; set; } = new List<PendingPushFailureModel>();
 }

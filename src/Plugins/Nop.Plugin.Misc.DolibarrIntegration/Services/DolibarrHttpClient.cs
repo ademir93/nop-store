@@ -78,23 +78,61 @@ public class DolibarrHttpClient
             && IsValidBaseUrl(dolibarrIntegrationSettings.Url, out _);
     }
 
-    //the four methods below belong to the inbound pull flow (Dolibarr -> nopCommerce, see SyncProductsTask):
-    //deferred and not called by anything in this repository yet. Kept because the Dolibarr module
-    //already implements these endpoints; remove this note once the pull flow is wired up.
-
     /// <summary>
-    /// Get the Dolibarr connector status
+    /// Get the Dolibarr connector status - the live call behind the admin configuration screen's Test
+    /// connection button
     /// </summary>
     /// <returns>The asynchronous task whose result contains the status</returns>
+    /// <exception cref="DolibarrApiException">
+    /// The call failed; <see cref="DolibarrApiException.Reason"/> distinguishes a timeout, a
+    /// connection failure, an authentication rejection (401/403), a missing endpoint (404) and any
+    /// other non-success response. Every failure is logged, with the endpoint, through
+    /// <see cref="Nop.Services.Logging.ILogger"/> before this is thrown - the API token never appears
+    /// in the log entry or in this exception's message
+    /// </exception>
     public async Task<StatusResponse> GetStatusAsync()
     {
-        var httpResponse = await _httpClient.GetAsync(DolibarrIntegrationDefaults.StatusPath);
-        httpResponse.EnsureSuccessStatusCode();
+        HttpResponseMessage httpResponse;
+        try
+        {
+            httpResponse = await _httpClient.GetAsync(DolibarrIntegrationDefaults.StatusPath);
+        }
+        catch (Exception exception) when (exception is OperationCanceledException or HttpRequestException)
+        {
+            var reason = exception is OperationCanceledException
+                ? DolibarrApiFailureReason.Timeout
+                : DolibarrApiFailureReason.ConnectionFailure;
+
+            await LogStatusFailureAsync(reason, statusCode: null, exception);
+            throw new DolibarrApiException(reason, exception);
+        }
 
         var responseString = await httpResponse.Content.ReadAsStringAsync();
 
-        return JsonConvert.DeserializeObject<StatusResponse>(responseString ?? string.Empty);
+        if (!httpResponse.IsSuccessStatusCode)
+        {
+            var apiException = new DolibarrApiException(httpResponse.StatusCode, responseString);
+            await LogStatusFailureAsync(apiException.Reason, httpResponse.StatusCode, exception: null);
+            throw apiException;
+        }
+
+        try
+        {
+            return JsonConvert.DeserializeObject<StatusResponse>(responseString ?? string.Empty);
+        }
+        catch (JsonException exception)
+        {
+            //a 200 from something other than the Dolibarr module (e.g. a misconfigured URL landing on a
+            //login page or a reverse-proxy default page) - not a transport failure, but still not usable
+            var apiException = new DolibarrApiException(httpResponse.StatusCode, responseString);
+            await LogStatusFailureAsync(apiException.Reason, httpResponse.StatusCode, exception);
+            throw apiException;
+        }
     }
+
+    //the three methods below belong to the inbound pull flow (Dolibarr -> nopCommerce, see SyncProductsTask):
+    //deferred and not called by anything in this repository yet. Kept because the Dolibarr module
+    //already implements these endpoints; remove this note once the pull flow is wired up.
 
     /// <summary>
     /// Get the list of pending stock transfers pushed in by Dolibarr
@@ -250,6 +288,19 @@ public class DolibarrHttpClient
     #endregion
 
     #region Utilities
+
+    /// <summary>
+    /// Log a failed status call - just the endpoint and the outcome, since the call carries no request
+    /// body. Never logs the API token: it is only ever held in a request header, which this never touches
+    /// </summary>
+    private async Task LogStatusFailureAsync(DolibarrApiFailureReason reason, HttpStatusCode? statusCode, Exception exception)
+    {
+        var status = statusCode.HasValue ? $"{(int)statusCode.Value} ({statusCode.Value})" : "n/a";
+
+        await _logger.ErrorAsync(
+            $"Dolibarr API call failed ({reason}): endpoint={DolibarrIntegrationDefaults.StatusPath}, status={status}",
+            exception);
+    }
 
     /// <summary>
     /// Log a failed order-completed call with enough context to diagnose it without reproducing it -

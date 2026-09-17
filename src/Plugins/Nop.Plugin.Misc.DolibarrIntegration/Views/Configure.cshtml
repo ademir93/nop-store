@@ -81,12 +81,101 @@
                 <div class="form-group row">
                     <div class="col-md-9 offset-md-3">
                         <button type="submit" name="save" class="btn btn-primary">@T("Admin.Common.Save")</button>
+                        <button type="button" id="test-connection" class="btn btn-secondary">
+                            @T("Plugins.Misc.DolibarrIntegration.Configuration.TestConnection.Button")
+                        </button>
+                        <span id="test-connection-result" class="ms-2" data-request-failed-text="@T("Plugins.Misc.DolibarrIntegration.Configuration.TestConnection.RequestFailed")"></span>
                     </div>
                 </div>
             </div>
         </div>
     </div>
 </form>
+
+<div class="cards-group">
+    <div class="card card-default">
+        <div class="card-title">
+            @T("Plugins.Misc.DolibarrIntegration.Configuration.Status.Title")
+        </div>
+        <div class="card-body">
+            <div class="form-group row">
+                <div class="col-md-3">
+                    <label class="col-form-label">@T("Plugins.Misc.DolibarrIntegration.Configuration.Status.LastSuccessfulPush")</label>
+                </div>
+                <div class="col-md-9">
+                    <label class="col-form-label">
+                        @(Model.LastSuccessfulPushOn ?? T("Plugins.Misc.DolibarrIntegration.Configuration.Status.LastSuccessfulPush.Never").Text)
+                    </label>
+                </div>
+            </div>
+            <div class="form-group row">
+                <div class="col-md-3">
+                    <label class="col-form-label">@T("Plugins.Misc.DolibarrIntegration.Configuration.Status.PendingCount")</label>
+                </div>
+                <div class="col-md-9">
+                    <label class="col-form-label">@Model.PendingCount</label>
+                </div>
+            </div>
+            <div class="form-group row">
+                <div class="col-md-3">
+                    <label class="col-form-label">@T("Plugins.Misc.DolibarrIntegration.Configuration.Status.FailedCount")</label>
+                </div>
+                <div class="col-md-9">
+                    <label class="col-form-label">@Model.FailedCount</label>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="cards-group">
+    <div class="card card-default">
+        <div class="card-title">
+            @T("Plugins.Misc.DolibarrIntegration.Configuration.Status.RecentFailures.Title")
+        </div>
+        <div class="card-body">
+            @if (Model.RecentFailures.Count == 0)
+            {
+                <p>@T("Plugins.Misc.DolibarrIntegration.Configuration.Status.RecentFailures.Empty")</p>
+            }
+            else
+            {
+                <table class="table table-bordered">
+                    <thead>
+                        <tr>
+                            <th>@T("Plugins.Misc.DolibarrIntegration.Configuration.Status.RecentFailures.OrderId")</th>
+                            <th>@T("Plugins.Misc.DolibarrIntegration.Configuration.Status.RecentFailures.ProductId")</th>
+                            <th>@T("Plugins.Misc.DolibarrIntegration.Configuration.Status.RecentFailures.AttemptCount")</th>
+                            <th>@T("Plugins.Misc.DolibarrIntegration.Configuration.Status.RecentFailures.LastAttemptOn")</th>
+                            <th>@T("Plugins.Misc.DolibarrIntegration.Configuration.Status.RecentFailures.LastError")</th>
+                            <th></th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var failure in Model.RecentFailures)
+                        {
+                            <tr>
+                                <td>@failure.OrderId</td>
+                                <td>@failure.ProductId</td>
+                                <td>@failure.AttemptCount</td>
+                                <td>@failure.LastAttemptOn</td>
+                                <td>@failure.LastError</td>
+                                <td>
+                                    <form asp-controller="DolibarrIntegration" asp-action="RequeueFailedPushes" method="post" class="d-inline">
+                                        <input type="hidden" name="orderId" value="@failure.OrderId" />
+                                        <button type="submit" class="btn btn-secondary btn-sm">
+                                            @T("Plugins.Misc.DolibarrIntegration.Configuration.Status.RecentFailures.Retry")
+                                        </button>
+                                    </form>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+        </div>
+    </div>
+</div>
 
 <form asp-controller="DolibarrIntegration" asp-action="RequeueFailedPushes" method="post">
     <div class="cards-group">
@@ -115,3 +204,33 @@
         </div>
     </div>
 </form>
+
+<script asp-location="Footer">
+    $(function () {
+        $('#test-connection').click(function () {
+            var resultSpan = $('#test-connection-result');
+            resultSpan.removeClass('text-success text-danger').text('');
+
+            var postData = {
+                url: $('#Url').val(),
+                token: $('#Token').val()
+            };
+            addAntiForgeryToken(postData);
+
+            $.ajax({
+                cache: false,
+                type: 'POST',
+                url: '@(Url.Action("TestConnection", "DolibarrIntegration"))',
+                data: postData,
+                success: function (data) {
+                    //rendered with .text(), never innerHTML: data.message can embed values read back
+                    //from the tested server (e.g. its version string) and must never be treated as HTML
+                    resultSpan.addClass(data.success ? 'text-success' : 'text-danger').text(data.message);
+                },
+                error: function () {
+                    resultSpan.addClass('text-danger').text(resultSpan.data('request-failed-text'));
+                }
+            });
+        });
+    });
+</script>

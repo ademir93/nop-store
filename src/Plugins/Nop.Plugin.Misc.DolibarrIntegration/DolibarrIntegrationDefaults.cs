@@ -53,6 +53,14 @@ public class DolibarrIntegrationDefaults
     public static string ApiKeyHeader => "DOLAPIKEY";
 
     /// <summary>
+    /// Gets the name of the named HTTP client used to build a <see cref="Services.DolibarrHttpClient"/> for
+    /// settings that are not (or not yet) saved - e.g. the admin Test connection button. Shares the same
+    /// proxy configuration as the DI-registered typed client, so a test reflects the same network path a
+    /// real push would take
+    /// </summary>
+    public static string TestConnectionHttpClientName => "Nop.Plugin.Misc.DolibarrIntegration.TestConnection";
+
+    /// <summary>
     /// Gets the timeout for outbound Dolibarr API requests - short enough that an unreachable or
     /// hanging ERP cannot hold checkout resources for the default HttpClient timeout (100s)
     /// </summary>

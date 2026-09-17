@@ -223,6 +223,53 @@ public class PendingPushService
     }
 
     /// <summary>
+    /// Get the date and time (UTC) of the most recent successful push, or null if none has ever succeeded
+    /// </summary>
+    /// <returns>A task that represents the asynchronous operation. The task result contains the date and time, or null</returns>
+    public async Task<DateTime?> GetLastSuccessfulPushOnUtcAsync()
+    {
+        return await _repository.Table
+            .Where(pendingPush => pendingPush.StateId == (int)PendingPushState.Sent)
+            .Select(pendingPush => pendingPush.LastAttemptOnUtc)
+            .MaxAsync();
+    }
+
+    /// <summary>
+    /// Get the number of rows currently pending delivery
+    /// </summary>
+    /// <returns>A task that represents the asynchronous operation. The task result contains the count</returns>
+    public async Task<int> GetPendingCountAsync()
+    {
+        return await _repository.Table.CountAsync(pendingPush => pendingPush.StateId == (int)PendingPushState.Pending);
+    }
+
+    /// <summary>
+    /// Get the number of rows parked as failed
+    /// </summary>
+    /// <returns>A task that represents the asynchronous operation. The task result contains the count</returns>
+    public async Task<int> GetFailedCountAsync()
+    {
+        return await _repository.Table.CountAsync(pendingPush => pendingPush.StateId == (int)PendingPushState.Failed);
+    }
+
+    /// <summary>
+    /// Get the most recently attempted rows parked as failed, together with their reason
+    /// </summary>
+    /// <param name="count">Maximum number of rows to return</param>
+    /// <returns>A task that represents the asynchronous operation. The task result contains the rows</returns>
+    public async Task<IList<PendingPush>> GetRecentFailuresAsync(int count)
+    {
+        return await _repository.Table
+            .Where(pendingPush => pendingPush.StateId == (int)PendingPushState.Failed)
+            //rows failed in the same drain run share one LastAttemptOnUtc (RecordAttemptAsync stamps the
+            //whole batch at once) - break the tie by id so "most recent first" is deterministic
+            .OrderByDescending(pendingPush => pendingPush.LastAttemptOnUtc)
+            .ThenByDescending(pendingPush => pendingPush.Id)
+            .Take(count)
+            .ToListAsync();
+    }
+
+    /// <summary>
     /// Deliberately requeue every failed row of an order, resetting it to pending as if it had never been
     /// attempted; the next drain will pick it up
     /// </summary>

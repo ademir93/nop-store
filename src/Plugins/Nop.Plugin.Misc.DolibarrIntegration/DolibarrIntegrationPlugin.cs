@@ -111,7 +111,28 @@ public class DolibarrIntegrationPlugin : BasePlugin, IMiscPlugin
             ["Plugins.Misc.DolibarrIntegration.Configuration.RequeueFailedPushes.Hint"] = "A push is parked as failed once it exhausts its retry attempts and is no longer retried automatically. Enter the order ID here to reset its failed rows to pending; the next scheduled drain will retry them.",
             ["Plugins.Misc.DolibarrIntegration.Configuration.RequeueFailedPushes.Button"] = "Requeue",
             ["Plugins.Misc.DolibarrIntegration.Configuration.RequeueFailedPushes.Success"] = "{0} row(s) of order {1} were reset to pending and will be retried on the next drain.",
-            ["Plugins.Misc.DolibarrIntegration.Configuration.RequeueFailedPushes.NothingToRequeue"] = "Order {0} has no rows parked as failed."
+            ["Plugins.Misc.DolibarrIntegration.Configuration.RequeueFailedPushes.NothingToRequeue"] = "Order {0} has no rows parked as failed.",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.Status.Title"] = "Status",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.Status.LastSuccessfulPush"] = "Last successful push",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.Status.LastSuccessfulPush.Never"] = "Never",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.Status.PendingCount"] = "Pending",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.Status.FailedCount"] = "Failed",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.Status.RecentFailures.Title"] = "Recent failures",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.Status.RecentFailures.Empty"] = "No pushes are currently parked as failed.",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.Status.RecentFailures.OrderId"] = "Order",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.Status.RecentFailures.ProductId"] = "Product",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.Status.RecentFailures.AttemptCount"] = "Attempts",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.Status.RecentFailures.LastAttemptOn"] = "Last attempt",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.Status.RecentFailures.LastError"] = "Reason",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.Status.RecentFailures.Retry"] = "Retry",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.TestConnection.Button"] = "Test connection",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.TestConnection.InvalidUrl"] = "Enter a valid URL (starting with http:// or https://) before testing the connection.",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.TestConnection.Success"] = "Connected. Dolibarr {0}, module {1}.",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.TestConnection.Timeout"] = "The request timed out. Dolibarr did not respond in time - check the network path.",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.TestConnection.ConnectionFailure"] = "Could not reach the host. Check the URL and the network path.",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.TestConnection.AuthenticationRejected"] = "The API token was rejected.",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.TestConnection.EndpointNotFound"] = "The endpoint was not found. The Dolibarr module may be missing or disabled.",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.TestConnection.RequestFailed"] = "The request failed."
         });
 
         await base.InstallAsync();

@@ -470,6 +470,95 @@ public class DolibarrHttpClientTests
     }
 
     [Test]
+    public async Task ItDeserializesAStatusResponse()
+    {
+        var handler = new FakeHttpMessageHandler();
+        handler.EnqueueResponse(HttpStatusCode.OK,
+            "{\"status\":\"ok\",\"dolibarr_version\":\"19.0.1\",\"module_version\":\"1.2\",\"server_time\":\"2026-01-01T00:00:00Z\",\"webshop_warehouse_id\":3,\"pending_transfers\":2}");
+        var client = CreateClient(handler);
+
+        var response = await client.GetStatusAsync();
+
+        handler.Requests.Should().ContainSingle();
+        handler.Requests[0].Uri.AbsolutePath.Should().EndWith("/status");
+        response.Status.Should().Be("ok");
+        response.DolibarrVersion.Should().Be("19.0.1");
+        response.ModuleVersion.Should().Be("1.2");
+        response.WebshopWarehouseId.Should().Be(3);
+        response.PendingTransfers.Should().Be(2);
+    }
+
+    [Test]
+    public async Task ItThrowsRatherThanReturningNullWhenAStatusCallGetsA200WithANonJsonBody()
+    {
+        //e.g. a misconfigured URL landing on an HTML login page or a reverse-proxy default page instead
+        //of the Dolibarr module - a 200 that is not actually a usable status response
+        var handler = new FakeHttpMessageHandler();
+        handler.EnqueueResponse(HttpStatusCode.OK, "<html><body>Not Found</body></html>");
+        var client = CreateClient(handler);
+
+        Func<Task> act = () => client.GetStatusAsync();
+
+        (await act.Should().ThrowAsync<DolibarrApiException>()).Which.Reason.Should().Be(DolibarrApiFailureReason.RequestFailed);
+    }
+
+    [TestCase(HttpStatusCode.Unauthorized, DolibarrApiFailureReason.AuthenticationRejected)]
+    [TestCase(HttpStatusCode.Forbidden, DolibarrApiFailureReason.AuthenticationRejected)]
+    [TestCase(HttpStatusCode.NotFound, DolibarrApiFailureReason.EndpointNotFound)]
+    [TestCase(HttpStatusCode.InternalServerError, DolibarrApiFailureReason.RequestFailed)]
+    public async Task ItClassifiesAStatusCallFailureTheSameWayAsAnOutboundPush(
+        HttpStatusCode statusCode, DolibarrApiFailureReason expectedReason)
+    {
+        var handler = new FakeHttpMessageHandler();
+        handler.EnqueueResponse(statusCode, "{\"error\":\"nope\"}");
+        var client = CreateClient(handler);
+
+        Func<Task> act = () => client.GetStatusAsync();
+
+        (await act.Should().ThrowAsync<DolibarrApiException>()).Which.Reason.Should().Be(expectedReason);
+    }
+
+    [Test]
+    public async Task ItClassifiesATimeoutSeparatelyFromAConnectionFailureOnAStatusCall()
+    {
+        var timeoutHandler = new FakeHttpMessageHandler();
+        timeoutHandler.EnqueueException(new TaskCanceledException("timed out", new TimeoutException()));
+        var timeoutClient = CreateClient(timeoutHandler);
+
+        Func<Task> timeoutAct = () => timeoutClient.GetStatusAsync();
+        (await timeoutAct.Should().ThrowAsync<DolibarrApiException>()).Which.Reason.Should().Be(DolibarrApiFailureReason.Timeout);
+
+        var connectionHandler = new FakeHttpMessageHandler();
+        connectionHandler.EnqueueException(new HttpRequestException("connection refused"));
+        var connectionClient = CreateClient(connectionHandler);
+
+        Func<Task> connectionAct = () => connectionClient.GetStatusAsync();
+        (await connectionAct.Should().ThrowAsync<DolibarrApiException>()).Which.Reason.Should().Be(DolibarrApiFailureReason.ConnectionFailure);
+    }
+
+    [Test]
+    public async Task ItNeverLeaksTheApiTokenOnAFailedStatusCall()
+    {
+        var logger = new Mock<ILogger>();
+        var loggedText = new List<string>();
+        logger.Setup(l => l.ErrorAsync(It.IsAny<string>(), It.IsAny<Exception>(), It.IsAny<Customer>()))
+            .Callback<string, Exception, Customer>((message, _, _) => loggedText.Add(message))
+            .Returns(Task.CompletedTask);
+
+        var handler = new FakeHttpMessageHandler();
+        handler.EnqueueResponse(HttpStatusCode.Unauthorized, "{\"error\":\"bad token\"}");
+        var client = CreateClient(handler, logger);
+
+        Func<Task> act = () => client.GetStatusAsync();
+
+        var exception = (await act.Should().ThrowAsync<DolibarrApiException>()).Which;
+
+        loggedText.Should().NotBeEmpty();
+        loggedText.Should().OnlyContain(text => !text.Contains(SecretToken));
+        exception.Message.Should().NotContain(SecretToken);
+    }
+
+    [Test]
     public async Task ItSerializesAndDeserializesNumbersIdenticallyUnderASerbianAndAnInvariantCulture()
     {
         var originalCulture = CultureInfo.CurrentCulture;
