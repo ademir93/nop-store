@@ -56,7 +56,10 @@ public class DolibarrIntegrationPlugin : BasePlugin, IMiscPlugin
         {
             Enabled = true,
             SizeAttributeName = DolibarrIntegrationDefaults.DefaultSizeAttributeName,
-            DrainBatchSize = DolibarrIntegrationDefaults.DefaultDrainBatchSize
+            DrainBatchSize = DolibarrIntegrationDefaults.DefaultDrainBatchSize,
+            MaxAttempts = DolibarrIntegrationDefaults.DefaultMaxAttempts,
+            RetryBackoffBaseSeconds = DolibarrIntegrationDefaults.DefaultRetryBackoffBaseSeconds,
+            RetryBackoffMaxSeconds = DolibarrIntegrationDefaults.DefaultRetryBackoffMaxSeconds
         });
 
         if (await _scheduleTaskService.GetTaskByTypeAsync(DolibarrIntegrationDefaults.SyncProductsTask.Type) is null)
@@ -102,7 +105,13 @@ public class DolibarrIntegrationPlugin : BasePlugin, IMiscPlugin
             ["Plugins.Misc.DolibarrIntegration.Configuration.Fields.WarehouseId.Hint"] = "Select the nopCommerce warehouse to synchronize stock with Dolibarr.",
             ["Plugins.Misc.DolibarrIntegration.Configuration.Fields.SizeAttributeName"] = "Size attribute name",
             ["Plugins.Misc.DolibarrIntegration.Configuration.Fields.SizeAttributeName.Hint"] = "Enter the name of the product attribute that represents size. Only this attribute is sent to Dolibarr when an order is paid.",
-            ["Plugins.Misc.DolibarrIntegration.Configuration.Fields.SizeAttributeName.Required"] = "The size attribute name cannot be empty while the integration is enabled: every paid order with product attributes would fail to send."
+            ["Plugins.Misc.DolibarrIntegration.Configuration.Fields.SizeAttributeName.Required"] = "The size attribute name cannot be empty while the integration is enabled: every paid order with product attributes would fail to send.",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.RequeueFailedPushes.Title"] = "Requeue a failed order",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.RequeueFailedPushes.OrderId"] = "Order ID",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.RequeueFailedPushes.Hint"] = "A push is parked as failed once it exhausts its retry attempts and is no longer retried automatically. Enter the order ID here to reset its failed rows to pending; the next scheduled drain will retry them.",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.RequeueFailedPushes.Button"] = "Requeue",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.RequeueFailedPushes.Success"] = "{0} row(s) of order {1} were reset to pending and will be retried on the next drain.",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.RequeueFailedPushes.NothingToRequeue"] = "Order {0} has no rows parked as failed."
         });
 
         await base.InstallAsync();

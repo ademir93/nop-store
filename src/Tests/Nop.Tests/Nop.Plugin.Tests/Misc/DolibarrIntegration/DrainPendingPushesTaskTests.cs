@@ -55,7 +55,7 @@ public class DrainPendingPushesTaskTests : ServiceTest
     private static (PendingPushService PendingPushService, DrainPendingPushesTask Task) CreateFreshTask(
         FakeHttpMessageHandler handler, DolibarrIntegrationSettings settings, Mock<ILogger> logger = null)
     {
-        var pendingPushService = new PendingPushService(GetService<IRepository<PendingPush>>());
+        var pendingPushService = new PendingPushService(settings, GetService<IRepository<PendingPush>>());
         var dolibarrHttpClient = new DolibarrHttpClient(new HttpClient(handler), settings, (logger ?? new Mock<ILogger>()).Object);
         var task = new DrainPendingPushesTask(dolibarrHttpClient, settings, (logger ?? new Mock<ILogger>()).Object, pendingPushService);
 
@@ -276,5 +276,205 @@ public class DrainPendingPushesTaskTests : ServiceTest
                 message.Contains("failed=1")),
             It.IsAny<Exception>(),
             It.IsAny<Customer>()), Times.Once);
+    }
+
+    [Test]
+    public async Task ItBacksOffBeforeRetryingAFailedRowRatherThanRetryingOnTheVeryNextDrain()
+    {
+        var settings = ConfiguredSettings();
+        var (pendingPushService, _) = CreateFreshTask(new FakeHttpMessageHandler(), settings);
+        await pendingPushService.InsertPendingPushesAsync([NewPendingPush(4001, 1, 55, 1)]);
+
+        var handler = new FakeHttpMessageHandler();
+        handler.EnqueueResponse(HttpStatusCode.InternalServerError, "{\"error\":\"boom\"}");
+        var (_, firstTask) = CreateFreshTask(handler, settings);
+        await firstTask.ExecuteAsync();
+
+        var repository = GetService<IRepository<PendingPush>>();
+        var row = (await repository.Table.ToListAsync()).Single();
+        row.State.Should().Be(PendingPushState.Pending);
+        row.NextAttemptOnUtc.Should().NotBeNull();
+        row.NextAttemptOnUtc.Should().BeAfter(DateTime.UtcNow);
+
+        //a drain run right after must not retry it - the backoff window has not elapsed yet
+        var (_, secondTask) = CreateFreshTask(handler, settings);
+        await secondTask.ExecuteAsync();
+
+        handler.Requests.Should().HaveCount(1);
+    }
+
+    [Test]
+    public async Task ItGrowsTheBackoffDelayBetweenSuccessiveFailedAttempts()
+    {
+        var settings = ConfiguredSettings();
+        var (pendingPushService, _) = CreateFreshTask(new FakeHttpMessageHandler(), settings);
+        await pendingPushService.InsertPendingPushesAsync([NewPendingPush(4101, 1, 55, 1)]);
+
+        var repository = GetService<IRepository<PendingPush>>();
+
+        var handler = new FakeHttpMessageHandler();
+        handler.EnqueueResponse(HttpStatusCode.InternalServerError, "{\"error\":\"boom\"}");
+        var (_, firstTask) = CreateFreshTask(handler, settings);
+        await firstTask.ExecuteAsync();
+        var afterFirstAttempt = (await repository.Table.ToListAsync()).Single();
+        var firstDelay = afterFirstAttempt.NextAttemptOnUtc!.Value - afterFirstAttempt.LastAttemptOnUtc!.Value;
+
+        //the backoff window has not elapsed for real; make the row eligible again immediately, standing
+        //in for the passage of time rather than actually waiting it out in the test
+        afterFirstAttempt.NextAttemptOnUtc = DateTime.UtcNow.AddSeconds(-1);
+        await repository.UpdateAsync(afterFirstAttempt, publishEvent: false);
+
+        handler.EnqueueResponse(HttpStatusCode.InternalServerError, "{\"error\":\"boom again\"}");
+        var (_, secondTask) = CreateFreshTask(handler, settings);
+        await secondTask.ExecuteAsync();
+        var afterSecondAttempt = (await repository.Table.ToListAsync()).Single();
+        var secondDelay = afterSecondAttempt.NextAttemptOnUtc!.Value - afterSecondAttempt.LastAttemptOnUtc!.Value;
+
+        secondDelay.Should().BeGreaterThan(firstDelay);
+    }
+
+    [Test]
+    public async Task ItParksARowAsFailedAfterReachingTheAttemptCeilingAndStopsRetryingItAutomatically()
+    {
+        var settings = ConfiguredSettings();
+        settings.MaxAttempts = 2;
+        var (pendingPushService, _) = CreateFreshTask(new FakeHttpMessageHandler(), settings);
+        await pendingPushService.InsertPendingPushesAsync([NewPendingPush(5001, 1, 55, 1)]);
+
+        var repository = GetService<IRepository<PendingPush>>();
+
+        var handler = new FakeHttpMessageHandler();
+        handler.EnqueueResponse(HttpStatusCode.InternalServerError, "{\"error\":\"boom\"}");
+        var (_, firstAttemptTask) = CreateFreshTask(handler, settings);
+        await firstAttemptTask.ExecuteAsync();
+
+        var afterFirstAttempt = (await repository.Table.ToListAsync()).Single();
+        afterFirstAttempt.State.Should().Be(PendingPushState.Pending);
+        afterFirstAttempt.AttemptCount.Should().Be(1);
+
+        //make the row eligible again immediately, standing in for the backoff window having elapsed
+        afterFirstAttempt.NextAttemptOnUtc = DateTime.UtcNow.AddSeconds(-1);
+        await repository.UpdateAsync(afterFirstAttempt, publishEvent: false);
+
+        handler.EnqueueResponse(HttpStatusCode.InternalServerError, "{\"error\":\"boom again\"}");
+        var (_, secondAttemptTask) = CreateFreshTask(handler, settings);
+        await secondAttemptTask.ExecuteAsync();
+
+        var afterSecondAttempt = (await repository.Table.ToListAsync()).Single();
+        afterSecondAttempt.State.Should().Be(PendingPushState.Failed);
+        afterSecondAttempt.AttemptCount.Should().Be(2);
+        afterSecondAttempt.LastError.Should().Contain("boom again");
+        afterSecondAttempt.NextAttemptOnUtc.Should().BeNull();
+
+        //a parked row is never picked up automatically again, even though nothing is time-gating it anymore
+        handler.EnqueueResponse(HttpStatusCode.OK, "{\"already_completed\":false,\"items\":[]}");
+        var (_, thirdAttemptTask) = CreateFreshTask(handler, settings);
+        await thirdAttemptTask.ExecuteAsync();
+
+        handler.Requests.Should().HaveCount(2);
+    }
+
+    [Test]
+    public async Task ItCanBeDeliberatelyRequeuedAfterBeingParkedAsFailed()
+    {
+        var settings = ConfiguredSettings();
+        settings.MaxAttempts = 1;
+        var (pendingPushService, _) = CreateFreshTask(new FakeHttpMessageHandler(), settings);
+        await pendingPushService.InsertPendingPushesAsync([NewPendingPush(6001, 1, 55, 1)]);
+
+        var handler = new FakeHttpMessageHandler();
+        handler.EnqueueResponse(HttpStatusCode.InternalServerError, "{\"error\":\"boom\"}");
+        var (_, failingTask) = CreateFreshTask(handler, settings);
+        await failingTask.ExecuteAsync();
+
+        var repository = GetService<IRepository<PendingPush>>();
+        (await repository.Table.ToListAsync()).Single().State.Should().Be(PendingPushState.Failed);
+
+        var requeuedCount = await pendingPushService.RequeueFailedPushesByOrderIdAsync(6001);
+        requeuedCount.Should().Be(1);
+
+        var requeuedRow = (await repository.Table.ToListAsync()).Single();
+        requeuedRow.State.Should().Be(PendingPushState.Pending);
+        requeuedRow.AttemptCount.Should().Be(0);
+        requeuedRow.NextAttemptOnUtc.Should().BeNull();
+
+        //the next drain picks it back up as if it had never failed
+        handler.EnqueueResponse(HttpStatusCode.OK, "{\"already_completed\":false,\"items\":[]}");
+        var (_, retryTask) = CreateFreshTask(handler, settings);
+        await retryTask.ExecuteAsync();
+
+        handler.Requests.Should().HaveCount(2);
+        (await repository.Table.ToListAsync()).Single().State.Should().Be(PendingPushState.Sent);
+    }
+
+    [Test]
+    public async Task AStuckClaimBecomesReclaimableOnceItsLeaseExpires()
+    {
+        var settings = ConfiguredSettings();
+        var (pendingPushService, _) = CreateFreshTask(new FakeHttpMessageHandler(), settings);
+        await pendingPushService.InsertPendingPushesAsync([NewPendingPush(9001, 1, 55, 1)]);
+
+        //claim it but never record an outcome, standing in for a run that crashed - or failed to persist its
+        //outcome - before it could release the claim
+        var claimed = await pendingPushService.ClaimPendingPushesForDrainAsync(10);
+        claimed.Should().ContainSingle();
+
+        //the claim is still fresh; nothing else can take the row yet
+        (await pendingPushService.ClaimPendingPushesForDrainAsync(10)).Should().BeEmpty();
+
+        //age the claim past the lease, standing in for the passage of time
+        var repository = GetService<IRepository<PendingPush>>();
+        var stuckRow = (await repository.Table.ToListAsync()).Single();
+        stuckRow.ClaimedOnUtc = DateTime.UtcNow - DolibarrIntegrationDefaults.ClaimLeaseDuration - TimeSpan.FromSeconds(1);
+        await repository.UpdateAsync(stuckRow, publishEvent: false);
+
+        var reclaimed = await pendingPushService.ClaimPendingPushesForDrainAsync(10);
+        reclaimed.Should().ContainSingle();
+    }
+
+    [Test]
+    public async Task ASecondOverlappingDrainNeverClaimsRowsTheFirstAlreadyClaimed()
+    {
+        var settings = ConfiguredSettings(batchSize: 10);
+        var (pendingPushService, _) = CreateFreshTask(new FakeHttpMessageHandler(), settings);
+        for (var orderId = 7001; orderId <= 7005; orderId++)
+            await pendingPushService.InsertPendingPushesAsync([NewPendingPush(orderId, orderId, 55, 1)]);
+
+        //simulate the claim step of two overlapping drain runs (two schedule ticks, or two web farm nodes)
+        //racing for the same batch: the first claims before either has recorded an outcome, so the rows are
+        //still marked claimed - not yet sent or failed - when the second tries
+        var firstClaim = await pendingPushService.ClaimPendingPushesForDrainAsync(10);
+        var secondClaim = await pendingPushService.ClaimPendingPushesForDrainAsync(10);
+
+        firstClaim.Should().HaveCount(5);
+        secondClaim.Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task NoOrderIsSentTwiceWhenTwoDrainsExecuteConcurrently()
+    {
+        var (pendingPushService, _) = CreateFreshTask(new FakeHttpMessageHandler(), ConfiguredSettings());
+        for (var orderId = 8001; orderId <= 8010; orderId++)
+            await pendingPushService.InsertPendingPushesAsync([NewPendingPush(orderId, orderId, 55, 1)]);
+
+        var firstHandler = new FakeHttpMessageHandler();
+        var secondHandler = new FakeHttpMessageHandler();
+        for (var i = 0; i < 10; i++)
+        {
+            firstHandler.EnqueueResponse(HttpStatusCode.OK, "{\"already_completed\":false,\"items\":[]}");
+            secondHandler.EnqueueResponse(HttpStatusCode.OK, "{\"already_completed\":false,\"items\":[]}");
+        }
+
+        var (_, firstTask) = CreateFreshTask(firstHandler, ConfiguredSettings(batchSize: 10));
+        var (_, secondTask) = CreateFreshTask(secondHandler, ConfiguredSettings(batchSize: 10));
+
+        await Task.WhenAll(firstTask.ExecuteAsync(), secondTask.ExecuteAsync());
+
+        //every order was delivered exactly once, however the two runs happened to split the claim
+        (firstHandler.Requests.Count + secondHandler.Requests.Count).Should().Be(10);
+        var rows = await GetService<IRepository<PendingPush>>().Table.ToListAsync();
+        rows.Should().HaveCount(10);
+        rows.Should().OnlyContain(row => row.State == PendingPushState.Sent);
+        rows.Select(row => row.OrderId).Distinct().Should().HaveCount(10);
     }
 }

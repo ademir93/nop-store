@@ -33,6 +33,21 @@ public class DolibarrIntegrationDefaults
     public static int DefaultDrainBatchSize => 50;
 
     /// <summary>
+    /// Gets the default number of delivery attempts allowed before a row is parked as failed
+    /// </summary>
+    public static int DefaultMaxAttempts => 5;
+
+    /// <summary>
+    /// Gets the default base delay, in seconds, before a failed row's first retry
+    /// </summary>
+    public static int DefaultRetryBackoffBaseSeconds => 60;
+
+    /// <summary>
+    /// Gets the default maximum delay, in seconds, the exponential backoff can grow to
+    /// </summary>
+    public static int DefaultRetryBackoffMaxSeconds => 3600;
+
+    /// <summary>
     /// Gets a name of the HTTP header used to pass the Dolibarr API key
     /// </summary>
     public static string ApiKeyHeader => "DOLAPIKEY";
@@ -42,6 +57,14 @@ public class DolibarrIntegrationDefaults
     /// hanging ERP cannot hold checkout resources for the default HttpClient timeout (100s)
     /// </summary>
     public static TimeSpan RequestTimeout => TimeSpan.FromSeconds(10);
+
+    /// <summary>
+    /// Gets how long a claimed row stays claimed before another drain run is allowed to reclaim it. Well
+    /// above <see cref="RequestTimeout"/> plus a database write, so it only ever kicks in for a run that
+    /// crashed or failed to persist its outcome - never for one still legitimately in flight. A reclaimed
+    /// row that was in fact already delivered is harmless: Dolibarr reports it as already completed
+    /// </summary>
+    public static TimeSpan ClaimLeaseDuration => TimeSpan.FromMinutes(5);
 
     /// <summary>
     /// Gets a relative path of the status endpoint

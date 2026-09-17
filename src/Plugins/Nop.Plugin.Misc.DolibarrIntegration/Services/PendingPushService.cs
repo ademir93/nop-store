@@ -1,3 +1,4 @@
+using LinqToDB;
 using Nop.Data;
 using Nop.Plugin.Misc.DolibarrIntegration.Domain;
 
@@ -10,14 +11,17 @@ public class PendingPushService
 {
     #region Fields
 
+    protected readonly DolibarrIntegrationSettings _dolibarrIntegrationSettings;
     protected readonly IRepository<PendingPush> _repository;
 
     #endregion
 
     #region Ctor
 
-    public PendingPushService(IRepository<PendingPush> repository)
+    public PendingPushService(DolibarrIntegrationSettings dolibarrIntegrationSettings,
+        IRepository<PendingPush> repository)
     {
+        _dolibarrIntegrationSettings = dolibarrIntegrationSettings;
         _repository = repository;
     }
 
@@ -42,6 +46,28 @@ public class PendingPushService
         }
 
         await _repository.UpdateAsync(pendingPushes, publishEvent: false);
+    }
+
+    /// <summary>
+    /// Compute the next moment (UTC) a failed row becomes eligible for another attempt
+    /// </summary>
+    /// <param name="attemptCount">The row's attempt count, already including the attempt that just failed</param>
+    /// <param name="attemptedOnUtc">The date and time (UTC) of the attempt that just failed</param>
+    /// <returns>The date and time (UTC) of the next eligible attempt</returns>
+    protected DateTime ComputeNextAttemptOnUtc(int attemptCount, DateTime attemptedOnUtc)
+    {
+        var baseSeconds = _dolibarrIntegrationSettings.RetryBackoffBaseSeconds > 0
+            ? _dolibarrIntegrationSettings.RetryBackoffBaseSeconds
+            : DolibarrIntegrationDefaults.DefaultRetryBackoffBaseSeconds;
+        var maxSeconds = _dolibarrIntegrationSettings.RetryBackoffMaxSeconds > 0
+            ? _dolibarrIntegrationSettings.RetryBackoffMaxSeconds
+            : DolibarrIntegrationDefaults.DefaultRetryBackoffMaxSeconds;
+
+        //exponential backoff (base, 2x, 4x, ...), capped so a row that keeps failing is still retried at a
+        //bounded rate rather than being pushed further and further out forever
+        var delaySeconds = Math.Min(maxSeconds, baseSeconds * Math.Pow(2, attemptCount - 1));
+
+        return attemptedOnUtc.AddSeconds(delaySeconds);
     }
 
     #endregion
@@ -70,17 +96,23 @@ public class PendingPushService
     }
 
     /// <summary>
-    /// Get every pending row of the oldest orders, up to a batch size, in a single round trip
+    /// Claim every eligible row of the oldest orders, up to a batch size, so no other drain run can claim
+    /// the same rows until they are released by <see cref="MarkAsSentAsync"/> or <see cref="RecordFailedAttemptAsync"/>
     /// </summary>
     /// <param name="batchSize">Maximum number of distinct orders to include</param>
-    /// <returns>A task that represents the asynchronous operation. The task result contains the pending rows</returns>
-    public async Task<IList<PendingPush>> GetPendingPushesForDrainAsync(int batchSize)
+    /// <returns>A task that represents the asynchronous operation. The task result contains the claimed rows</returns>
+    public async Task<IList<PendingPush>> ClaimPendingPushesForDrainAsync(int batchSize)
     {
+        var now = DateTime.UtcNow;
+        var leaseCutoff = now - DolibarrIntegrationDefaults.ClaimLeaseDuration;
+
         //select the batch by order, oldest first - grouping (rather than ordering a DISTINCT projection
         //directly by a column outside it) is what keeps this portable across the database engines nopCommerce
         //supports, where an ORDER BY column absent from a DISTINCT/GROUP BY projection is often rejected
         var orderIds = await _repository.Table
-            .Where(pendingPush => pendingPush.StateId == (int)PendingPushState.Pending)
+            .Where(pendingPush => pendingPush.StateId == (int)PendingPushState.Pending
+                && (pendingPush.NextAttemptOnUtc == null || pendingPush.NextAttemptOnUtc <= now)
+                && (pendingPush.ClaimToken == null || pendingPush.ClaimedOnUtc <= leaseCutoff))
             .GroupBy(pendingPush => pendingPush.OrderId)
             .OrderBy(group => group.Min(pendingPush => pendingPush.CreatedOnUtc))
             .Select(group => group.Key)
@@ -90,14 +122,28 @@ public class PendingPushService
         if (orderIds.Count == 0)
             return [];
 
-        //one more round trip for every pending row of those orders, rather than one round trip per order
+        //claim every eligible row of those orders with a single atomic UPDATE. A second drain run - started
+        //concurrently, or on another node - repeats the same selection and the same claim update; since this
+        //update only touches rows still claimable, it wins none of the rows the first run already (and still
+        //validly) claimed. A plain select-then-update here would leave a window where both runs read the rows
+        //as pending and would both deliver (and both decrement stock for) the same sale
+        var claimToken = Guid.NewGuid();
+        await _repository.Table
+            .Where(pendingPush => orderIds.Contains(pendingPush.OrderId)
+                && pendingPush.StateId == (int)PendingPushState.Pending
+                && (pendingPush.NextAttemptOnUtc == null || pendingPush.NextAttemptOnUtc <= now)
+                && (pendingPush.ClaimToken == null || pendingPush.ClaimedOnUtc <= leaseCutoff))
+            .Set(pendingPush => pendingPush.ClaimToken, claimToken)
+            .Set(pendingPush => pendingPush.ClaimedOnUtc, now)
+            .UpdateAsync();
+
         return await _repository.Table
-            .Where(pendingPush => orderIds.Contains(pendingPush.OrderId) && pendingPush.StateId == (int)PendingPushState.Pending)
+            .Where(pendingPush => pendingPush.ClaimToken == claimToken)
             .ToListAsync();
     }
 
     /// <summary>
-    /// Mark rows as sent, following a call Dolibarr confirmed (applied or already applied)
+    /// Mark rows as sent, following a call Dolibarr confirmed (applied or already applied), and release their claim
     /// </summary>
     /// <param name="pendingPushes">Pending push rows</param>
     /// <returns>A task that represents the asynchronous operation</returns>
@@ -107,18 +153,70 @@ public class PendingPushService
         {
             pendingPush.State = PendingPushState.Sent;
             pendingPush.LastError = null;
+            pendingPush.NextAttemptOnUtc = null;
+            pendingPush.ClaimToken = null;
+            pendingPush.ClaimedOnUtc = null;
         });
     }
 
     /// <summary>
-    /// Record a failed delivery attempt; the rows stay pending for the next drain
+    /// Record a failed delivery attempt and release the rows' claim. A row that has not yet reached the
+    /// configured attempt ceiling stays pending, eligible again after an exponential backoff delay; a row
+    /// that has reached the ceiling is parked as failed and is no longer retried automatically
     /// </summary>
     /// <param name="pendingPushes">Pending push rows</param>
     /// <param name="error">The reason the attempt failed</param>
     /// <returns>A task that represents the asynchronous operation</returns>
     public async Task RecordFailedAttemptAsync(IList<PendingPush> pendingPushes, string error)
     {
-        await RecordAttemptAsync(pendingPushes, pendingPush => pendingPush.LastError = error);
+        var maxAttempts = _dolibarrIntegrationSettings.MaxAttempts > 0
+            ? _dolibarrIntegrationSettings.MaxAttempts
+            : DolibarrIntegrationDefaults.DefaultMaxAttempts;
+
+        await RecordAttemptAsync(pendingPushes, pendingPush =>
+        {
+            pendingPush.LastError = error;
+            pendingPush.ClaimToken = null;
+            pendingPush.ClaimedOnUtc = null;
+
+            if (pendingPush.AttemptCount >= maxAttempts)
+            {
+                pendingPush.State = PendingPushState.Failed;
+                pendingPush.NextAttemptOnUtc = null;
+            }
+            else
+            {
+                pendingPush.NextAttemptOnUtc = ComputeNextAttemptOnUtc(pendingPush.AttemptCount, pendingPush.LastAttemptOnUtc.Value);
+            }
+        });
+    }
+
+    /// <summary>
+    /// Deliberately requeue every failed row of an order, resetting it to pending as if it had never been
+    /// attempted; the next drain will pick it up
+    /// </summary>
+    /// <param name="orderId">Order id</param>
+    /// <returns>A task that represents the asynchronous operation. The task result contains the number of rows requeued</returns>
+    public async Task<int> RequeueFailedPushesByOrderIdAsync(int orderId)
+    {
+        var failedPushes = await _repository.GetAllAsync(query => query
+            .Where(pendingPush => pendingPush.OrderId == orderId && pendingPush.StateId == (int)PendingPushState.Failed), null);
+
+        if (failedPushes.Count == 0)
+            return 0;
+
+        foreach (var pendingPush in failedPushes)
+        {
+            pendingPush.State = PendingPushState.Pending;
+            pendingPush.AttemptCount = 0;
+            pendingPush.NextAttemptOnUtc = null;
+            pendingPush.ClaimToken = null;
+            pendingPush.ClaimedOnUtc = null;
+        }
+
+        await _repository.UpdateAsync(failedPushes, publishEvent: false);
+
+        return failedPushes.Count;
     }
 
     #endregion

@@ -13,5 +13,11 @@ public enum PendingPushState
     /// <summary>
     /// Confirmed by Dolibarr, either applied or reported as already applied; the drain will not touch it again
     /// </summary>
-    Sent = 20
+    Sent = 20,
+
+    /// <summary>
+    /// Every attempt up to the configured ceiling failed; parked for visibility and no longer retried
+    /// automatically, but can still be requeued deliberately
+    /// </summary>
+    Failed = 30
 }

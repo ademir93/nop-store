@@ -36,4 +36,21 @@ public class DolibarrIntegrationSettings : ISettings
     /// Gets or sets the maximum number of orders drained to Dolibarr per scheduled run
     /// </summary>
     public int DrainBatchSize { get; set; }
+
+    /// <summary>
+    /// Gets or sets the number of delivery attempts allowed before a row is parked as failed and no
+    /// longer retried automatically
+    /// </summary>
+    public int MaxAttempts { get; set; }
+
+    /// <summary>
+    /// Gets or sets the base delay, in seconds, before a failed row's first retry; later retries back off
+    /// exponentially from this value
+    /// </summary>
+    public int RetryBackoffBaseSeconds { get; set; }
+
+    /// <summary>
+    /// Gets or sets the maximum delay, in seconds, the exponential backoff can grow to
+    /// </summary>
+    public int RetryBackoffMaxSeconds { get; set; }
 }

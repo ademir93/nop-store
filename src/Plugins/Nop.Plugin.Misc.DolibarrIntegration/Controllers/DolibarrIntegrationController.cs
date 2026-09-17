@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Rendering;
 using Nop.Core;
 using Nop.Plugin.Misc.DolibarrIntegration.Models;
+using Nop.Plugin.Misc.DolibarrIntegration.Services;
 using Nop.Services.Configuration;
 using Nop.Services.Localization;
 using Nop.Services.Messages;
@@ -22,6 +23,7 @@ public class DolibarrIntegrationController : BasePluginController
 
     private readonly ILocalizationService _localizationService;
     private readonly INotificationService _notificationService;
+    private readonly PendingPushService _pendingPushService;
     private readonly ISettingService _settingService;
     private readonly IStoreContext _storeContext;
     private readonly IWarehouseService _warehouseService;
@@ -32,12 +34,14 @@ public class DolibarrIntegrationController : BasePluginController
 
     public DolibarrIntegrationController(ILocalizationService localizationService,
         INotificationService notificationService,
+        PendingPushService pendingPushService,
         ISettingService settingService,
         IStoreContext storeContext,
         IWarehouseService warehouseService)
     {
         _localizationService = localizationService;
         _notificationService = notificationService;
+        _pendingPushService = pendingPushService;
         _settingService = settingService;
         _storeContext = storeContext;
         _warehouseService = warehouseService;
@@ -126,6 +130,28 @@ public class DolibarrIntegrationController : BasePluginController
         await _settingService.ClearCacheAsync();
 
         _notificationService.SuccessNotification(await _localizationService.GetResourceAsync("Admin.Plugins.Saved"));
+
+        return await Configure();
+    }
+
+    [HttpPost]
+    [CheckPermission(StandardPermission.Configuration.MANAGE_PLUGINS)]
+    public async Task<IActionResult> RequeueFailedPushes(int orderId)
+    {
+        var requeuedCount = await _pendingPushService.RequeueFailedPushesByOrderIdAsync(orderId);
+
+        if (requeuedCount > 0)
+        {
+            _notificationService.SuccessNotification(string.Format(
+                await _localizationService.GetResourceAsync("Plugins.Misc.DolibarrIntegration.Configuration.RequeueFailedPushes.Success"),
+                requeuedCount, orderId));
+        }
+        else
+        {
+            _notificationService.WarningNotification(string.Format(
+                await _localizationService.GetResourceAsync("Plugins.Misc.DolibarrIntegration.Configuration.RequeueFailedPushes.NothingToRequeue"),
+                orderId));
+        }
 
         return await Configure();
     }

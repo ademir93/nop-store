@@ -67,6 +67,26 @@ public class PendingPush : BaseEntity
     public string LastError { get; set; }
 
     /// <summary>
+    /// Gets or sets the earliest date and time (UTC) the row is eligible for another attempt; null means
+    /// eligible immediately (no attempt made yet, or the row was just requeued)
+    /// </summary>
+    public DateTime? NextAttemptOnUtc { get; set; }
+
+    /// <summary>
+    /// Gets or sets the token a drain run stamps on a row to claim it before delivering it; null when the
+    /// row is unclaimed. Set and cleared atomically so two overlapping drain runs can never claim the same row
+    /// </summary>
+    public Guid? ClaimToken { get; set; }
+
+    /// <summary>
+    /// Gets or sets the date and time (UTC) the row was claimed; null when the row is unclaimed. A claim
+    /// older than <see cref="Nop.Plugin.Misc.DolibarrIntegration.DolibarrIntegrationDefaults.ClaimLeaseDuration"/> is treated as abandoned (the
+    /// run that made it crashed, or failed to persist its outcome) and becomes claimable again, rather than
+    /// leaving the row stuck forever
+    /// </summary>
+    public DateTime? ClaimedOnUtc { get; set; }
+
+    /// <summary>
     /// Gets or sets the date and time (UTC) the row was queued
     /// </summary>
     public DateTime CreatedOnUtc { get; set; }

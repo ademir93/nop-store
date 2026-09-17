@@ -71,10 +71,10 @@ public class DrainPendingPushesTask : IScheduleTask
         catch (DolibarrApiException exception)
         {
             //the transport already logged the failure with the order, its lines, the endpoint and the
-            //status; here we only need to keep the rows pending for the next run
+            //status; here we only need to record the attempt against the rows
             await _pendingPushService.RecordFailedAttemptAsync(pendingPushes, exception.Message);
 
-            return DrainOutcome.Failed;
+            return AllParked(pendingPushes) ? DrainOutcome.Parked : DrainOutcome.Failed;
         }
         catch (Exception exception)
         {
@@ -84,8 +84,18 @@ public class DrainPendingPushesTask : IScheduleTask
             await _logger.ErrorAsync($"Unexpected error draining Dolibarr order {orderId}", exception);
             await _pendingPushService.RecordFailedAttemptAsync(pendingPushes, exception.Message);
 
-            return DrainOutcome.Failed;
+            return AllParked(pendingPushes) ? DrainOutcome.Parked : DrainOutcome.Failed;
         }
+    }
+
+    /// <summary>
+    /// Check whether a failed attempt parked every row of the order as failed (attempt ceiling reached)
+    /// rather than leaving them pending for a backed-off retry
+    /// </summary>
+    /// <param name="pendingPushes">The order's pending rows, after <see cref="PendingPushService.RecordFailedAttemptAsync"/> ran</param>
+    private static bool AllParked(IList<PendingPush> pendingPushes)
+    {
+        return pendingPushes.All(pendingPush => pendingPush.State == PendingPushState.Failed);
     }
 
     #endregion
@@ -105,7 +115,7 @@ public class DrainPendingPushesTask : IScheduleTask
             ? _dolibarrIntegrationSettings.DrainBatchSize
             : DolibarrIntegrationDefaults.DefaultDrainBatchSize;
 
-        var pendingPushes = await _pendingPushService.GetPendingPushesForDrainAsync(batchSize);
+        var pendingPushes = await _pendingPushService.ClaimPendingPushesForDrainAsync(batchSize);
         if (pendingPushes.Count == 0)
             return;
 
@@ -114,6 +124,7 @@ public class DrainPendingPushesTask : IScheduleTask
         var applied = 0;
         var alreadyApplied = 0;
         var failed = 0;
+        var parked = 0;
 
         foreach (var orderGroup in orderGroups)
         {
@@ -128,11 +139,14 @@ public class DrainPendingPushesTask : IScheduleTask
                 case DrainOutcome.Failed:
                     failed++;
                     break;
+                case DrainOutcome.Parked:
+                    parked++;
+                    break;
             }
         }
 
         await _logger.InformationAsync(
-            $"Dolibarr drain completed: batchSize={orderGroups.Count}, applied={applied}, alreadyApplied={alreadyApplied}, failed={failed}");
+            $"Dolibarr drain completed: batchSize={orderGroups.Count}, applied={applied}, alreadyApplied={alreadyApplied}, failed={failed}, parked={parked}");
     }
 
     #endregion
@@ -155,9 +169,15 @@ public class DrainPendingPushesTask : IScheduleTask
         AlreadyApplied,
 
         /// <summary>
-        /// The call failed; the rows remain pending for the next run
+        /// The call failed; the rows remain pending for a backed-off retry
         /// </summary>
-        Failed
+        Failed,
+
+        /// <summary>
+        /// The call failed and the attempt ceiling was reached; the rows are parked as failed and are no
+        /// longer retried automatically
+        /// </summary>
+        Parked
     }
 
     #endregion

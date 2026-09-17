@@ -44,7 +44,7 @@ public class EventConsumerTests : ServiceTest
         _orderService = GetService<IOrderService>();
         _productAttributeParser = GetService<IProductAttributeParser>();
         _productAttributeService = GetService<IProductAttributeService>();
-        _pendingPushService = new PendingPushService(GetService<IRepository<PendingPush>>());
+        _pendingPushService = new PendingPushService(ConfiguredSettings, GetService<IRepository<PendingPush>>());
 
         var productService = GetService<IProductService>();
 
