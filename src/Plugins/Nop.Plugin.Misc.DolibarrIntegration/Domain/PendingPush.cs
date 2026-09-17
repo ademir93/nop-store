@@ -47,6 +47,15 @@ public class PendingPush : BaseEntity
     public string AttributeValue { get; set; }
 
     /// <summary>
+    /// Gets or sets the id of this cancellation/refund/return on the nopCommerce side; null for a
+    /// <see cref="PendingPushMovementType.Sale"/> row. The drain groups reversal rows by (<see cref="OrderId"/>,
+    /// <see cref="ReversalId"/>) into one <c>order_reversal</c> call, and sends it as-is as Dolibarr's
+    /// idempotency key - replaying it reverses nothing twice, and a different value on the same order is
+    /// a separate, additional reversal
+    /// </summary>
+    public string ReversalId { get; set; }
+
+    /// <summary>
     /// Gets or sets the state identifier
     /// </summary>
     public int StateId { get; set; }

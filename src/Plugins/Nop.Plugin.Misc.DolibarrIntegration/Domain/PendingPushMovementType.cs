@@ -8,5 +8,11 @@ public enum PendingPushMovementType
     /// <summary>
     /// A sold line from a paid order
     /// </summary>
-    Sale = 10
+    Sale = 10,
+
+    /// <summary>
+    /// A compensating movement reversing a previously completed order, in whole or in part: a
+    /// cancellation, a full refund, or an accepted return. Carries <see cref="PendingPush.ReversalId"/>
+    /// </summary>
+    Reversal = 20
 }

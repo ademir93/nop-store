@@ -92,4 +92,9 @@ public class DolibarrIntegrationDefaults
     /// Gets a relative path of the order completed (paid) endpoint
     /// </summary>
     public static string OrderCompletedPath => "api/index.php/nopcommerce/order_completed";
+
+    /// <summary>
+    /// Gets a relative path of the order reversal (cancellation/refund/return) endpoint
+    /// </summary>
+    public static string OrderReversalPath => "api/index.php/nopcommerce/order_reversal";
 }

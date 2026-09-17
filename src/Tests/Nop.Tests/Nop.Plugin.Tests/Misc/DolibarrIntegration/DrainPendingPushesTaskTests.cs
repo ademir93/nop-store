@@ -50,6 +50,18 @@ public class DrainPendingPushesTaskTests : ServiceTest
         CreatedOnUtc = DateTime.UtcNow
     };
 
+    private static PendingPush NewReversalPendingPush(int orderId, int orderItemId, int productId, int quantity, string reversalId) => new()
+    {
+        OrderId = orderId,
+        OrderItemId = orderItemId,
+        ProductId = productId,
+        Quantity = quantity,
+        MovementType = PendingPushMovementType.Reversal,
+        ReversalId = reversalId,
+        State = PendingPushState.Pending,
+        CreatedOnUtc = DateTime.UtcNow
+    };
+
     //a brand new repository/service/task, backed by the same underlying database, stands in for what the
     //process looks like after a restart: nothing survives in memory except what was persisted
     private static (PendingPushService PendingPushService, DrainPendingPushesTask Task) CreateFreshTask(
@@ -448,6 +460,115 @@ public class DrainPendingPushesTaskTests : ServiceTest
 
         firstClaim.Should().HaveCount(5);
         secondClaim.Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task ItSendsAReversalToTheOrderReversalEndpointAndMarksItSent()
+    {
+        var (pendingPushService, _) = CreateFreshTask(new FakeHttpMessageHandler(), ConfiguredSettings());
+        await pendingPushService.InsertPendingPushesAsync([NewReversalPendingPush(2001, 1, 55, 2, "CANCEL-2001")]);
+
+        var handler = new FakeHttpMessageHandler();
+        handler.EnqueueResponse(HttpStatusCode.OK, "{\"already_reversed\":false,\"items\":[]}");
+        var (_, task) = CreateFreshTask(handler, ConfiguredSettings());
+
+        await task.ExecuteAsync();
+
+        handler.Requests.Should().HaveCount(1);
+        handler.Requests[0].Uri.AbsolutePath.Should().EndWith("/order_reversal");
+        handler.Requests[0].Body.Should().Contain("\"orderid\":2001").And.Contain("\"reversalid\":\"CANCEL-2001\"").And.Contain("\"productid\":55");
+
+        var rows = await GetService<IRepository<PendingPush>>().Table.ToListAsync();
+        rows.Should().ContainSingle();
+        rows[0].State.Should().Be(PendingPushState.Sent);
+    }
+
+    [Test]
+    public async Task ItLeavesAReversalPendingOnAServerErrorAndRetriesItLater()
+    {
+        var (pendingPushService, _) = CreateFreshTask(new FakeHttpMessageHandler(), ConfiguredSettings());
+        await pendingPushService.InsertPendingPushesAsync([NewReversalPendingPush(2002, 1, 55, 1, "CANCEL-2002")]);
+
+        var handler = new FakeHttpMessageHandler();
+        handler.EnqueueResponse(HttpStatusCode.InternalServerError, "{\"error\":\"boom\"}");
+        var (_, task) = CreateFreshTask(handler, ConfiguredSettings());
+
+        await task.ExecuteAsync();
+
+        var rows = await GetService<IRepository<PendingPush>>().Table.ToListAsync();
+        rows.Should().ContainSingle();
+        rows[0].State.Should().Be(PendingPushState.Pending);
+        rows[0].AttemptCount.Should().Be(1);
+        rows[0].LastError.Should().NotBeNullOrEmpty();
+    }
+
+    [Test]
+    public async Task ItSendsNothingForAReversalOnASecondDrainAfterSuccess()
+    {
+        var (pendingPushService, _) = CreateFreshTask(new FakeHttpMessageHandler(), ConfiguredSettings());
+        await pendingPushService.InsertPendingPushesAsync([NewReversalPendingPush(2003, 1, 55, 1, "CANCEL-2003")]);
+
+        var handler = new FakeHttpMessageHandler();
+        handler.EnqueueResponse(HttpStatusCode.OK, "{\"already_reversed\":false,\"items\":[]}");
+        var (_, firstTask) = CreateFreshTask(handler, ConfiguredSettings());
+        await firstTask.ExecuteAsync();
+
+        var (_, secondTask) = CreateFreshTask(handler, ConfiguredSettings());
+        await secondTask.ExecuteAsync();
+
+        handler.Requests.Should().HaveCount(1);
+    }
+
+    [Test]
+    public async Task ItSendsThePendingSaleAndThePendingReversalOfTheSameOrderAsTwoSeparateCalls()
+    {
+        var (pendingPushService, _) = CreateFreshTask(new FakeHttpMessageHandler(), ConfiguredSettings());
+        await pendingPushService.InsertPendingPushesAsync(
+        [
+            NewPendingPush(3001, 1, 55, 2),
+            NewReversalPendingPush(3001, 1, 55, 2, "CANCEL-3001")
+        ]);
+
+        var handler = new FakeHttpMessageHandler();
+        handler.EnqueueResponse(HttpStatusCode.OK, "{\"already_completed\":false,\"items\":[]}");
+        handler.EnqueueResponse(HttpStatusCode.OK, "{\"already_reversed\":false,\"items\":[]}");
+        var (_, task) = CreateFreshTask(handler, ConfiguredSettings());
+
+        await task.ExecuteAsync();
+
+        handler.Requests.Should().HaveCount(2);
+        handler.Requests[0].Uri.AbsolutePath.Should().EndWith("/order_completed");
+        handler.Requests[1].Uri.AbsolutePath.Should().EndWith("/order_reversal");
+
+        var rows = await GetService<IRepository<PendingPush>>().Table.ToListAsync();
+        rows.Should().OnlyContain(row => row.State == PendingPushState.Sent);
+    }
+
+    [Test]
+    public async Task ItLogsTheReversalAppliedAlreadyAppliedAndFailedCounts()
+    {
+        var (pendingPushService, _) = CreateFreshTask(new FakeHttpMessageHandler(), ConfiguredSettings());
+        await pendingPushService.InsertPendingPushesAsync([NewReversalPendingPush(3101, 1, 55, 1, "CANCEL-3101")]);
+        await pendingPushService.InsertPendingPushesAsync([NewReversalPendingPush(3102, 2, 66, 1, "CANCEL-3102")]);
+        await pendingPushService.InsertPendingPushesAsync([NewReversalPendingPush(3103, 3, 77, 1, "CANCEL-3103")]);
+
+        var handler = new FakeHttpMessageHandler();
+        handler.EnqueueResponse(HttpStatusCode.OK, "{\"already_reversed\":false,\"items\":[]}");
+        handler.EnqueueResponse(HttpStatusCode.OK, "{\"already_reversed\":true,\"items\":[]}");
+        handler.EnqueueResponse(HttpStatusCode.InternalServerError, "{\"error\":\"boom\"}");
+
+        var logger = new Mock<ILogger>();
+        var (_, task) = CreateFreshTask(handler, ConfiguredSettings(), logger);
+
+        await task.ExecuteAsync();
+
+        logger.Verify(l => l.InformationAsync(
+            It.Is<string>(message =>
+                message.Contains("reversalApplied=1") &&
+                message.Contains("reversalAlreadyApplied=1") &&
+                message.Contains("reversalFailed=1")),
+            It.IsAny<Exception>(),
+            It.IsAny<Customer>()), Times.Once);
     }
 
     [Test]

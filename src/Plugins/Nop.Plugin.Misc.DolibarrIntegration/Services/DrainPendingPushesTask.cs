@@ -39,12 +39,12 @@ public class DrainPendingPushesTask : IScheduleTask
     #region Utilities
 
     /// <summary>
-    /// Deliver every pending row of a single order in one call, and advance their state accordingly
+    /// Deliver every pending sale row of a single order in one call, and advance their state accordingly
     /// </summary>
     /// <param name="orderId">Order id</param>
-    /// <param name="pendingPushes">The order's pending rows; never empty</param>
+    /// <param name="pendingPushes">The order's pending sale rows; never empty</param>
     /// <returns>The asynchronous task whose result indicates how the order's rows were resolved</returns>
-    protected async Task<DrainOutcome> DrainOrderAsync(int orderId, IList<PendingPush> pendingPushes)
+    protected async Task<DrainOutcome> DrainSaleAsync(int orderId, IList<PendingPush> pendingPushes)
     {
         var request = new OrderCompletedRequest
         {
@@ -89,6 +89,49 @@ public class DrainPendingPushesTask : IScheduleTask
     }
 
     /// <summary>
+    /// Deliver every pending reversal row queued under a single (order, reversal id) in one call, and
+    /// advance their state accordingly
+    /// </summary>
+    /// <param name="orderId">Order id</param>
+    /// <param name="reversalId">Reversal id every row in <paramref name="pendingPushes"/> shares</param>
+    /// <param name="pendingPushes">The reversal's pending rows; never empty</param>
+    /// <returns>The asynchronous task whose result indicates how the reversal's rows were resolved</returns>
+    protected async Task<DrainOutcome> DrainReversalAsync(int orderId, string reversalId, IList<PendingPush> pendingPushes)
+    {
+        var request = new OrderReversalRequest
+        {
+            OrderId = orderId,
+            ReversalId = reversalId,
+            Items = pendingPushes.Select(pendingPush => new OrderReversalRequestItem
+            {
+                ProductId = pendingPush.ProductId,
+                Quantity = pendingPush.Quantity
+            }).ToList()
+        };
+
+        try
+        {
+            var response = await _dolibarrHttpClient.NotifyOrderReversalAsync(request);
+            await _pendingPushService.MarkAsSentAsync(pendingPushes);
+
+            return response?.AlreadyReversed == true ? DrainOutcome.AlreadyApplied : DrainOutcome.Applied;
+        }
+        catch (DolibarrApiException exception)
+        {
+            await _pendingPushService.RecordFailedAttemptAsync(pendingPushes, exception.Message);
+
+            return AllParked(pendingPushes) ? DrainOutcome.Parked : DrainOutcome.Failed;
+        }
+        catch (Exception exception)
+        {
+            await _logger.ErrorAsync($"Unexpected error draining Dolibarr reversal {reversalId} for order {orderId}", exception);
+            await _pendingPushService.RecordFailedAttemptAsync(pendingPushes, exception.Message);
+
+            return AllParked(pendingPushes) ? DrainOutcome.Parked : DrainOutcome.Failed;
+        }
+    }
+
+    /// <summary>
     /// Check whether a failed attempt parked every row of the order as failed (attempt ceiling reached)
     /// rather than leaving them pending for a backed-off retry
     /// </summary>
@@ -125,28 +168,62 @@ public class DrainPendingPushesTask : IScheduleTask
         var alreadyApplied = 0;
         var failed = 0;
         var parked = 0;
+        var reversalApplied = 0;
+        var reversalAlreadyApplied = 0;
+        var reversalFailed = 0;
+        var reversalParked = 0;
 
         foreach (var orderGroup in orderGroups)
         {
-            switch (await DrainOrderAsync(orderGroup.Key, orderGroup.ToList()))
+            //a single order can carry both a still-pending sale and a reversal at once (e.g. cancelled
+            //before the sale was ever drained) - each is its own call to Dolibarr, grouped by movement
+            //type and, for a reversal, by the reversal id it was queued under
+            var pushGroups = orderGroup.GroupBy(pendingPush => (pendingPush.MovementType, pendingPush.ReversalId)).ToList();
+
+            foreach (var pushGroup in pushGroups)
             {
-                case DrainOutcome.Applied:
-                    applied++;
-                    break;
-                case DrainOutcome.AlreadyApplied:
-                    alreadyApplied++;
-                    break;
-                case DrainOutcome.Failed:
-                    failed++;
-                    break;
-                case DrainOutcome.Parked:
-                    parked++;
-                    break;
+                if (pushGroup.Key.MovementType == PendingPushMovementType.Sale)
+                {
+                    switch (await DrainSaleAsync(orderGroup.Key, pushGroup.ToList()))
+                    {
+                        case DrainOutcome.Applied:
+                            applied++;
+                            break;
+                        case DrainOutcome.AlreadyApplied:
+                            alreadyApplied++;
+                            break;
+                        case DrainOutcome.Failed:
+                            failed++;
+                            break;
+                        case DrainOutcome.Parked:
+                            parked++;
+                            break;
+                    }
+                }
+                else
+                {
+                    switch (await DrainReversalAsync(orderGroup.Key, pushGroup.Key.ReversalId, pushGroup.ToList()))
+                    {
+                        case DrainOutcome.Applied:
+                            reversalApplied++;
+                            break;
+                        case DrainOutcome.AlreadyApplied:
+                            reversalAlreadyApplied++;
+                            break;
+                        case DrainOutcome.Failed:
+                            reversalFailed++;
+                            break;
+                        case DrainOutcome.Parked:
+                            reversalParked++;
+                            break;
+                    }
+                }
             }
         }
 
         await _logger.InformationAsync(
-            $"Dolibarr drain completed: batchSize={orderGroups.Count}, applied={applied}, alreadyApplied={alreadyApplied}, failed={failed}, parked={parked}");
+            $"Dolibarr drain completed: batchSize={orderGroups.Count}, applied={applied}, alreadyApplied={alreadyApplied}, failed={failed}, parked={parked}, " +
+            $"reversalApplied={reversalApplied}, reversalAlreadyApplied={reversalAlreadyApplied}, reversalFailed={reversalFailed}, reversalParked={reversalParked}");
     }
 
     #endregion

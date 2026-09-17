@@ -336,6 +336,140 @@ public class DolibarrHttpClientTests
     }
 
     [Test]
+    public async Task ItSendsAnObjectBodyWithOrderIdReversalIdAndItemsForAReversal()
+    {
+        var handler = new FakeHttpMessageHandler();
+        handler.EnqueueResponse(HttpStatusCode.OK, "{\"already_reversed\":false,\"items\":[]}");
+        var client = CreateClient(handler);
+
+        await client.NotifyOrderReversalAsync(new OrderReversalRequest
+        {
+            OrderId = 1001,
+            ReversalId = "CANCEL-1001",
+            Items = [new OrderReversalRequestItem { ProductId = 55, Quantity = 2 }]
+        });
+
+        handler.Requests.Should().HaveCount(1);
+        handler.Requests[0].Uri.AbsolutePath.Should().EndWith("/order_reversal");
+        var body = JObject.Parse(handler.Requests[0].Body);
+
+        JToken.DeepEquals(body, JObject.Parse("""
+            {
+              "orderid": 1001,
+              "reversalid": "CANCEL-1001",
+              "items": [
+                { "productid": 55, "quantity": 2 }
+              ]
+            }
+            """)).Should().BeTrue();
+    }
+
+    [Test]
+    public async Task ItDeserializesAReversalResponse()
+    {
+        var handler = new FakeHttpMessageHandler();
+        handler.EnqueueResponse(HttpStatusCode.OK,
+            "{\"already_reversed\":false,\"items\":[{\"fk_product\":5,\"stock_movement_id\":900,\"stock_in_webshop_warehouse\":4}]}");
+        var client = CreateClient(handler);
+
+        var response = await client.NotifyOrderReversalAsync(new OrderReversalRequest
+        {
+            OrderId = 1001,
+            ReversalId = "CANCEL-1001",
+            Items = [new OrderReversalRequestItem { ProductId = 55, Quantity = 2 }]
+        });
+
+        response.AlreadyReversed.Should().BeFalse();
+        response.Items.Should().ContainSingle();
+        response.Items[0].FkProduct.Should().Be(5);
+        response.Items[0].StockMovementId.Should().Be(900);
+        response.Items[0].StockInWebshopWarehouse.Should().Be(4m);
+    }
+
+    [Test]
+    public async Task ItDeserializesAnAlreadyReversedReplayResponse()
+    {
+        var handler = new FakeHttpMessageHandler();
+        handler.EnqueueResponse(HttpStatusCode.OK, "{\"already_reversed\":true,\"items\":[]}");
+        var client = CreateClient(handler);
+
+        var response = await client.NotifyOrderReversalAsync(new OrderReversalRequest
+        {
+            OrderId = 1001,
+            ReversalId = "CANCEL-1001",
+            Items = [new OrderReversalRequestItem { ProductId = 55, Quantity = 2 }]
+        });
+
+        response.AlreadyReversed.Should().BeTrue();
+    }
+
+    [TestCase(HttpStatusCode.BadRequest)]
+    [TestCase(HttpStatusCode.NotFound)]
+    [TestCase(HttpStatusCode.Conflict)]
+    [TestCase(HttpStatusCode.InternalServerError)]
+    public async Task ItThrowsADolibarrApiExceptionCarryingTheStatusCodeOnAnyReversalFailure(HttpStatusCode statusCode)
+    {
+        var handler = new FakeHttpMessageHandler();
+        handler.EnqueueResponse(statusCode, "{\"error\":\"orderid is required\"}");
+        var client = CreateClient(handler);
+
+        Func<Task> act = () => client.NotifyOrderReversalAsync(new OrderReversalRequest { OrderId = 1001, ReversalId = "CANCEL-1001" });
+
+        (await act.Should().ThrowAsync<DolibarrApiException>())
+            .Which.Should().Match<DolibarrApiException>(ex =>
+                ex.StatusCode == statusCode && ex.ResponseBody.Contains("orderid is required"));
+    }
+
+    [Test]
+    public async Task ItLogsTheOrderTheReversalIdTheLineTheEndpointAndTheStatusOnAFailedReversalCall()
+    {
+        var handler = new FakeHttpMessageHandler();
+        handler.EnqueueResponse(HttpStatusCode.Conflict, "{\"error\":\"nothing outstanding\"}");
+        var logger = new Mock<ILogger>();
+        var client = CreateClient(handler, logger);
+
+        Func<Task> act = () => client.NotifyOrderReversalAsync(new OrderReversalRequest
+        {
+            OrderId = 1001,
+            ReversalId = "CANCEL-1001",
+            Items = [new OrderReversalRequestItem { ProductId = 55, Quantity = 2 }]
+        });
+
+        await act.Should().ThrowAsync<DolibarrApiException>();
+
+        logger.Verify(l => l.ErrorAsync(
+            It.Is<string>(message =>
+                message.Contains("1001") &&
+                message.Contains("CANCEL-1001") &&
+                message.Contains("55") &&
+                message.Contains(DolibarrIntegrationDefaults.OrderReversalPath) &&
+                message.Contains("409")),
+            It.IsAny<Exception>(),
+            It.IsAny<Customer>()), Times.Once);
+    }
+
+    [Test]
+    public async Task ItNeverLeaksTheApiTokenOnAFailedReversalCall()
+    {
+        var handler = new FakeHttpMessageHandler();
+        handler.EnqueueResponse(HttpStatusCode.Unauthorized, "{\"error\":\"bad token\"}");
+        var logger = new Mock<ILogger>();
+        var loggedText = new List<string>();
+        logger.Setup(l => l.ErrorAsync(It.IsAny<string>(), It.IsAny<Exception>(), It.IsAny<Customer>()))
+            .Callback<string, Exception, Customer>((message, _, _) => loggedText.Add(message))
+            .Returns(Task.CompletedTask);
+        var client = CreateClient(handler, logger);
+
+        Func<Task> act = () => client.NotifyOrderReversalAsync(new OrderReversalRequest { OrderId = 1001, ReversalId = "CANCEL-1001" });
+
+        var exception = (await act.Should().ThrowAsync<DolibarrApiException>()).Which;
+
+        loggedText.Should().NotBeEmpty();
+        loggedText.Should().OnlyContain(text => !text.Contains(SecretToken));
+        exception.Message.Should().NotContain(SecretToken);
+    }
+
+    [Test]
     public async Task ItSerializesAndDeserializesNumbersIdenticallyUnderASerbianAndAnInvariantCulture()
     {
         var originalCulture = CultureInfo.CurrentCulture;

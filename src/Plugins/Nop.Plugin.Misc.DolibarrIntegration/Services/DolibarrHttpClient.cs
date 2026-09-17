@@ -203,6 +203,50 @@ public class DolibarrHttpClient
         return JsonConvert.DeserializeObject<OrderCompletedResponse>(responseString ?? string.Empty);
     }
 
+    /// <summary>
+    /// Notify Dolibarr of a compensating movement reversing a previously completed order: a
+    /// cancellation, a full refund, or an accepted return
+    /// </summary>
+    /// <param name="request">The order, the reversal id and the items and quantities to reverse</param>
+    /// <returns>The asynchronous task whose result contains the response</returns>
+    /// <exception cref="DolibarrApiException">
+    /// The call failed; <see cref="DolibarrApiException.Reason"/> distinguishes a timeout, a
+    /// connection failure, an authentication rejection (401/403), a missing endpoint (404) and any
+    /// other non-success response. Every failure is logged, with the order, its lines and the
+    /// endpoint, through <see cref="Nop.Services.Logging.ILogger"/> before this is thrown - the API
+    /// token never appears in the log entry or in this exception's message
+    /// </exception>
+    public async Task<OrderReversalResponse> NotifyOrderReversalAsync(OrderReversalRequest request)
+    {
+        var requestContent = new StringContent(JsonConvert.SerializeObject(request), Encoding.UTF8, MimeTypes.ApplicationJson);
+
+        HttpResponseMessage httpResponse;
+        try
+        {
+            httpResponse = await _httpClient.PostAsync(DolibarrIntegrationDefaults.OrderReversalPath, requestContent);
+        }
+        catch (Exception exception) when (exception is OperationCanceledException or HttpRequestException)
+        {
+            var reason = exception is OperationCanceledException
+                ? DolibarrApiFailureReason.Timeout
+                : DolibarrApiFailureReason.ConnectionFailure;
+
+            await LogFailureAsync(reason, request, statusCode: null, exception);
+            throw new DolibarrApiException(reason, exception);
+        }
+
+        var responseString = await httpResponse.Content.ReadAsStringAsync();
+
+        if (!httpResponse.IsSuccessStatusCode)
+        {
+            var apiException = new DolibarrApiException(httpResponse.StatusCode, responseString);
+            await LogFailureAsync(apiException.Reason, request, httpResponse.StatusCode, exception: null);
+            throw apiException;
+        }
+
+        return JsonConvert.DeserializeObject<OrderReversalResponse>(responseString ?? string.Empty);
+    }
+
     #endregion
 
     #region Utilities
@@ -221,6 +265,22 @@ public class DolibarrHttpClient
         await _logger.ErrorAsync(
             $"Dolibarr API call failed ({reason}): endpoint={DolibarrIntegrationDefaults.OrderCompletedPath}, " +
             $"orderId={request.OrderId}, items=[{items}], status={status}",
+            exception);
+    }
+
+    /// <summary>
+    /// Log a failed order-reversal call with enough context to diagnose it without reproducing it -
+    /// the order, the reversal id, its lines, the endpoint and the outcome. Never logs the API token
+    /// </summary>
+    private async Task LogFailureAsync(DolibarrApiFailureReason reason, OrderReversalRequest request,
+        HttpStatusCode? statusCode, Exception exception)
+    {
+        var items = string.Join(", ", request.Items.Select(item => $"productId={item.ProductId} qty={item.Quantity}"));
+        var status = statusCode.HasValue ? $"{(int)statusCode.Value} ({statusCode.Value})" : "n/a";
+
+        await _logger.ErrorAsync(
+            $"Dolibarr API call failed ({reason}): endpoint={DolibarrIntegrationDefaults.OrderReversalPath}, " +
+            $"orderId={request.OrderId}, reversalId={request.ReversalId}, items=[{items}], status={status}",
             exception);
     }
 

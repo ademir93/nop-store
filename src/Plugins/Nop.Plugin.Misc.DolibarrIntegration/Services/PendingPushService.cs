@@ -96,6 +96,37 @@ public class PendingPushService
     }
 
     /// <summary>
+    /// Get whether a reversal has already been queued for an order under a given reversal id, in any
+    /// state - used by the compensating-event consumers to stay idempotent when the triggering domain
+    /// event (e.g. a return request update) fires more than once for the same underlying reversal
+    /// </summary>
+    /// <param name="orderId">Order id</param>
+    /// <param name="reversalId">Reversal id</param>
+    /// <returns>A task that represents the asynchronous operation. The task result contains true if already queued</returns>
+    public async Task<bool> HasReversalAsync(int orderId, string reversalId)
+    {
+        return await _repository.Table
+            .AnyAsync(pendingPush => pendingPush.OrderId == orderId && pendingPush.ReversalId == reversalId);
+    }
+
+    /// <summary>
+    /// Get the quantity of a single order item already claimed by another reversal - pending delivery or
+    /// already sent. Used before queuing a whole-order reversal (a cancellation or a full refund) so it
+    /// only claims what a prior, narrower reversal (e.g. an accepted return of part of the line) has not
+    /// already claimed; Dolibarr itself would otherwise refuse the whole call as over-reversing that line
+    /// </summary>
+    /// <param name="orderItemId">Order item id</param>
+    /// <returns>A task that represents the asynchronous operation. The task result contains the claimed quantity</returns>
+    public async Task<int> GetClaimedReversalQuantityAsync(int orderItemId)
+    {
+        return await _repository.Table
+            .Where(pendingPush => pendingPush.OrderItemId == orderItemId
+                && pendingPush.MovementTypeId == (int)PendingPushMovementType.Reversal
+                && pendingPush.StateId != (int)PendingPushState.Failed)
+            .SumAsync(pendingPush => (int?)pendingPush.Quantity) ?? 0;
+    }
+
+    /// <summary>
     /// Claim every eligible row of the oldest orders, up to a batch size, so no other drain run can claim
     /// the same rows until they are released by <see cref="MarkAsSentAsync"/> or <see cref="RecordFailedAttemptAsync"/>
     /// </summary>
