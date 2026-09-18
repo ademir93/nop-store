@@ -1,0 +1,22 @@
+{
+  "enabledPlugins": {
+    "context7@claude-plugins-official": false,
+    "superpowers@claude-plugins-official": false,
+    "mattpocock-skills@mattpocock": true,
+    "caveman@caveman": true
+  },
+  "extraKnownMarketplaces": {
+    "mattpocock": {
+      "source": {
+        "source": "github",
+        "repo": "mattpocock/skills"
+      }
+    },
+    "caveman": {
+      "source": {
+        "source": "github",
+        "repo": "JuliusBrussee/caveman"
+      }
+    }
+  }
+}
