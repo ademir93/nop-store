@@ -2,9 +2,9 @@
   "Group": "Misc",
   "FriendlyName": "Dolibarr integration",
   "SystemName": "Misc.DolibarrIntegration",
-  "Version": "4.90.1",
+  "Version": "4.90.2",
   "SupportedVersions": [ "4.90" ],
-  "Author": "nopCommerce team",
+  "Author": "Demir Agovic",
   "DisplayOrder": 1,
   "FileName": "Nop.Plugin.Misc.DolibarrIntegration.dll",
   "Description": "This plugin integrates your store with Dolibarr ERP/CRM."

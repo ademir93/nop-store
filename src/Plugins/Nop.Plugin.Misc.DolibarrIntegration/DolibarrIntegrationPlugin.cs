@@ -14,6 +14,7 @@ public class DolibarrIntegrationPlugin : BasePlugin, IMiscPlugin
 {
     #region Fields
 
+    private readonly ILanguageService _languageService;
     private readonly ILocalizationService _localizationService;
     private readonly IScheduleTaskService _scheduleTaskService;
     private readonly ISettingService _settingService;
@@ -23,11 +24,13 @@ public class DolibarrIntegrationPlugin : BasePlugin, IMiscPlugin
 
     #region Ctor
 
-    public DolibarrIntegrationPlugin(ILocalizationService localizationService,
+    public DolibarrIntegrationPlugin(ILanguageService languageService,
+        ILocalizationService localizationService,
         IScheduleTaskService scheduleTaskService,
         ISettingService settingService,
         IWebHelper webHelper)
     {
+        _languageService = languageService;
         _localizationService = localizationService;
         _scheduleTaskService = scheduleTaskService;
         _settingService = settingService;
@@ -91,6 +94,56 @@ public class DolibarrIntegrationPlugin : BasePlugin, IMiscPlugin
             });
         }
 
+        await AddLocaleResourcesAsync();
+
+        await base.InstallAsync();
+    }
+
+    /// <summary>
+    /// Runs on the plugin-update path (triggered by a plugin.json version bump). Registers the
+    /// locale resources so a store where this plugin is already installed also picks up the
+    /// Serbian translations, since InstallAsync only ever runs once.
+    /// </summary>
+    /// <param name="currentVersion">Current version of plugin</param>
+    /// <param name="targetVersion">New version of plugin</param>
+    /// <returns>A task that represents the asynchronous operation</returns>
+    public override async Task UpdateAsync(string currentVersion, string targetVersion)
+    {
+        await AddLocaleResourcesAsync();
+
+        await base.UpdateAsync(currentVersion, targetVersion);
+    }
+
+    /// <summary>
+    /// Uninstall the plugin
+    /// </summary>
+    /// <returns>A task that represents the asynchronous operation</returns>
+    public override async Task UninstallAsync()
+    {
+        await _settingService.DeleteSettingAsync<DolibarrIntegrationSettings>();
+
+        var scheduleTask = await _scheduleTaskService.GetTaskByTypeAsync(DolibarrIntegrationDefaults.SyncProductsTask.Type);
+        if (scheduleTask is not null)
+            await _scheduleTaskService.DeleteTaskAsync(scheduleTask);
+
+        var drainTask = await _scheduleTaskService.GetTaskByTypeAsync(DolibarrIntegrationDefaults.DrainPendingPushesTask.Type);
+        if (drainTask is not null)
+            await _scheduleTaskService.DeleteTaskAsync(drainTask);
+
+        await _localizationService.DeleteLocaleResourcesAsync("Plugins.Misc.DolibarrIntegration");
+
+        await base.UninstallAsync();
+    }
+
+    /// <summary>
+    /// Add or update the English locale resources for the configuration screen, plus their Serbian
+    /// (sr-Latn) translations for any installed language whose culture starts with "sr" - the store's
+    /// admin audience works in a Serbian-language admin. Called from both InstallAsync and UpdateAsync
+    /// since the latter is what runs for a store where this plugin is already installed.
+    /// </summary>
+    /// <returns>A task that represents the asynchronous operation</returns>
+    protected virtual async Task AddLocaleResourcesAsync()
+    {
         await _localizationService.AddOrUpdateLocaleResourceAsync(new Dictionary<string, string>
         {
             ["Plugins.Misc.DolibarrIntegration.Configuration.Fields.Enabled"] = "Enabled",
@@ -135,28 +188,61 @@ public class DolibarrIntegrationPlugin : BasePlugin, IMiscPlugin
             ["Plugins.Misc.DolibarrIntegration.Configuration.TestConnection.RequestFailed"] = "The request failed."
         });
 
-        await base.InstallAsync();
-    }
+        //Serbian (sr-Latn) translations of the configuration screen - the store's admin audience works
+        //in a Serbian-language admin; registered further below per installed language whose culture
+        //starts with "sr" (see Nop.Plugin.Payments.Intesa.IntesaPaymentProcessor.AddLocaleResourcesAsync
+        //for why: AddOrUpdateLocaleResourceAsync matches LanguageCulture with an exact ordinal
+        //comparison, so a hardcoded culture list would miss e.g. a language recorded as "sr-Latn",
+        //"sr-RS" or plain "sr")
+        var serbianResources = new Dictionary<string, string>
+        {
+            ["Plugins.Misc.DolibarrIntegration.Configuration.Fields.Enabled"] = "Omogućeno",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.Fields.Enabled.Hint"] = "Omogućite ili onemogućite slanje plaćenih narudžbina u Dolibarr. Dok je onemogućeno, podaci se ne šalju i greška u podešavanjima ne može uticati na proces plaćanja.",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.Fields.Url"] = "URL",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.Fields.Url.Hint"] = "Unesite osnovni URL API krajnje tačke vaše Dolibarr instance.",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.Fields.Url.NotAbsolute"] = "URL mora biti potpuna, apsolutna adresa, npr. https://vasa-dolibarr-instanca.example.com/",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.Fields.Url.InvalidScheme"] = "URL mora počinjati sa http:// ili https://",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.Fields.Token"] = "API token",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.Fields.Token.Hint"] = "Unesite API token koji se koristi za autentifikaciju sa Dolibarr API-jem.",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.Fields.WarehouseId"] = "Skladište",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.Fields.WarehouseId.Hint"] = "Izaberite nopCommerce skladište čije se zalihe sinhronizuju sa Dolibarr-om.",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.Fields.SizeAttributeName"] = "Naziv atributa za veličinu",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.Fields.SizeAttributeName.Hint"] = "Unesite naziv atributa proizvoda koji predstavlja veličinu. Samo ovaj atribut se šalje u Dolibarr kada je narudžbina plaćena.",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.Fields.SizeAttributeName.Required"] = "Naziv atributa za veličinu ne sme biti prazan dok je integracija omogućena: slanje bi bilo neuspešno za svaku plaćenu narudžbinu sa atributima proizvoda.",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.RequeueFailedPushes.Title"] = "Ponovo pošalji neuspelu narudžbinu",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.RequeueFailedPushes.OrderId"] = "ID narudžbine",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.RequeueFailedPushes.Hint"] = "Slanje se označava kao neuspelo kada potroši sve pokušaje ponavljanja i više se ne pokušava automatski. Unesite ID narudžbine ovde da biste njene neuspele stavke vratili u status na čekanju; sledeće zakazano pražnjenje reda će ih ponovo pokušati.",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.RequeueFailedPushes.Button"] = "Ponovo pošalji",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.RequeueFailedPushes.Success"] = "{0} stavka(e) narudžbine {1} vraćeno je u status na čekanju i biće ponovo poslato prilikom sledećeg pražnjenja reda.",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.RequeueFailedPushes.NothingToRequeue"] = "Narudžbina {0} nema stavki označenih kao neuspele.",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.Status.Title"] = "Status",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.Status.LastSuccessfulPush"] = "Poslednje uspešno slanje",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.Status.LastSuccessfulPush.Never"] = "Nikada",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.Status.PendingCount"] = "Na čekanju",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.Status.FailedCount"] = "Neuspešno",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.Status.RecentFailures.Title"] = "Nedavni neuspesi",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.Status.RecentFailures.Empty"] = "Trenutno nema slanja označenih kao neuspešna.",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.Status.RecentFailures.OrderId"] = "Narudžbina",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.Status.RecentFailures.ProductId"] = "Proizvod",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.Status.RecentFailures.AttemptCount"] = "Pokušaji",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.Status.RecentFailures.LastAttemptOn"] = "Poslednji pokušaj",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.Status.RecentFailures.LastError"] = "Razlog",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.Status.RecentFailures.Retry"] = "Pokušaj ponovo",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.TestConnection.Button"] = "Testiraj konekciju",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.TestConnection.InvalidUrl"] = "Unesite ispravan URL (koji počinje sa http:// ili https://) pre testiranja konekcije.",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.TestConnection.Success"] = "Povezano. Dolibarr {0}, modul {1}.",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.TestConnection.Timeout"] = "Zahtev je istekao. Dolibarr nije odgovorio na vreme - proverite mrežnu putanju.",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.TestConnection.ConnectionFailure"] = "Host nije dostupan. Proverite URL i mrežnu putanju.",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.TestConnection.AuthenticationRejected"] = "API token je odbijen.",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.TestConnection.EndpointNotFound"] = "Krajnja tačka nije pronađena. Dolibarr modul možda nedostaje ili je onemogućen.",
+            ["Plugins.Misc.DolibarrIntegration.Configuration.TestConnection.RequestFailed"] = "Zahtev nije uspeo."
+        };
 
-    /// <summary>
-    /// Uninstall the plugin
-    /// </summary>
-    /// <returns>A task that represents the asynchronous operation</returns>
-    public override async Task UninstallAsync()
-    {
-        await _settingService.DeleteSettingAsync<DolibarrIntegrationSettings>();
-
-        var scheduleTask = await _scheduleTaskService.GetTaskByTypeAsync(DolibarrIntegrationDefaults.SyncProductsTask.Type);
-        if (scheduleTask is not null)
-            await _scheduleTaskService.DeleteTaskAsync(scheduleTask);
-
-        var drainTask = await _scheduleTaskService.GetTaskByTypeAsync(DolibarrIntegrationDefaults.DrainPendingPushesTask.Type);
-        if (drainTask is not null)
-            await _scheduleTaskService.DeleteTaskAsync(drainTask);
-
-        await _localizationService.DeleteLocaleResourcesAsync("Plugins.Misc.DolibarrIntegration");
-
-        await base.UninstallAsync();
+        foreach (var language in await _languageService.GetAllLanguagesAsync(showHidden: true))
+        {
+            if (language.LanguageCulture?.StartsWith("sr", StringComparison.InvariantCultureIgnoreCase) ?? false)
+                await _localizationService.AddOrUpdateLocaleResourceAsync(serbianResources, language.Id);
+        }
     }
 
     #endregion

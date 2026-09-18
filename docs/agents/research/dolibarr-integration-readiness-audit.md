@@ -30,6 +30,46 @@ built and verified before any of this can be tested end to end.
 Severity tally: **7 blockers** (5 Critical, 2 High), **12 bugs / correctness issues**
 (1 High, 7 Medium, 4 Low), **11 risks**.
 
+## Resolution status (2026-09-18)
+
+This audit is kept as the historical record of what "not ready" meant on 2026-09-16. Epic #29 and
+its implementation tickets (#30-#39) closed all seven blockers below. Read the blocker sections
+that follow for the original evidence; this table is only the after-state.
+
+- **B1** (config page can't render) — **Closed.** `Views/_ViewImports.cshtml` now imports
+  `Nop.Plugin.Misc.DolibarrIntegration`.
+- **B2** (bad URL throws into checkout) — **Closed.** The URL is validated on save
+  (`Validators/ConfigurationValidator.cs`), the `DolibarrHttpClient` constructor is now total
+  (`Services/DolibarrHttpClient.cs`, `IsValidBaseUrl`), and the consumers early-return when
+  unconfigured or disabled.
+- **B3** (no logging/retry/persistence) — **Closed.** A durable pending-push queue
+  (`Domain/PendingPush.cs`, `Services/PendingPushService.cs`, `Data/`) is drained on a schedule
+  (`Services/DrainPendingPushesTask.cs`) with backoff, an attempt ceiling, and logging via
+  `Nop.Services.Logging.ILogger`.
+- **B4** (no idempotency) — **Closed, by contract change.** The frozen `order_completed` contract
+  is idempotent on `orderid` on the Dolibarr side (see "Divergences from the documented design"
+  below); the durable queue still guarantees delivery, which the ERP cannot do for us.
+- **B5** (payload can't identify product/variant) — **Closed.** The push sends the nopCommerce
+  product id (which the module resolves via an extrafield) and the configured size attribute
+  (`DolibarrIntegrationSettings.SizeAttributeName`, default `Veličina`), not just the first
+  attribute found.
+- **B6** (pull side is a silent no-op) — **Closed, by disabling it.** The `sync_products` task is
+  now registered with `Enabled = false` (`DolibarrIntegrationPlugin.cs`, Zettle precedent); its
+  logic remains unreachable and out of scope, but it no longer misleads by running.
+- **B7** (Dolibarr endpoints don't exist in stock Dolibarr) — **External prerequisite, accepted.**
+  Out of scope for this repo; the `order_completed` contract this plugin now calls is the one the
+  Dolibarr-side module actually implements (see epic #29's Implementation Decisions).
+
+Housekeeping from the "Pre-integration checklist" item 11 is also done: `plugin.json`'s authorship
+is corrected, sr-Latn locale resources are registered
+(`DolibarrIntegrationPlugin.cs`, following the `Nop.Plugin.Payments.Intesa` pattern), and
+[`docs/dolibarr-sold-stock-sync.md`](../../dolibarr-sold-stock-sync.md) is superseded rather than
+left stale. The empty build-residue directory this note flagged is gone.
+
+Not closed by this epic, and still open: the twelve lower-severity bugs/correctness issues and the
+inbound (Dolibarr → nopCommerce) half of the integration remain as documented below, tracked as
+future work rather than blockers to this slice.
+
 ## What the plugin does today
 
 Factual map. Four of the five API operations are dead code — no caller anywhere in the repo
