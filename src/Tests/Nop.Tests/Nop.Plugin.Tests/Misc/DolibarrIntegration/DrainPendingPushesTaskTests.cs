@@ -67,9 +67,10 @@ public class DrainPendingPushesTaskTests : ServiceTest
     private static (PendingPushService PendingPushService, DrainPendingPushesTask Task) CreateFreshTask(
         FakeHttpMessageHandler handler, DolibarrIntegrationSettings settings, Mock<ILogger> logger = null)
     {
-        var pendingPushService = new PendingPushService(settings, GetService<IRepository<PendingPush>>());
-        var dolibarrHttpClient = new DolibarrHttpClient(new HttpClient(handler), settings, (logger ?? new Mock<ILogger>()).Object);
-        var task = new DrainPendingPushesTask(dolibarrHttpClient, settings, (logger ?? new Mock<ILogger>()).Object, pendingPushService);
+        logger ??= new Mock<ILogger>();
+        var pendingPushService = new PendingPushService(settings, logger.Object, GetService<IRepository<PendingPush>>());
+        var dolibarrHttpClient = new DolibarrHttpClient(new HttpClient(handler), settings, logger.Object);
+        var task = new DrainPendingPushesTask(dolibarrHttpClient, settings, logger.Object, pendingPushService);
 
         return (pendingPushService, task);
     }
@@ -240,6 +241,103 @@ public class DrainPendingPushesTaskTests : ServiceTest
         handler.Requests.Should().HaveCount(2);
         var rows = await GetService<IRepository<PendingPush>>().Table.ToListAsync();
         rows.Should().OnlyContain(row => row.State == PendingPushState.Sent);
+    }
+
+    [Test]
+    public async Task ItLogsWhyADrainWasSkippedWhenUnconfigured()
+    {
+        var logger = new Mock<ILogger>();
+        var (_, task) = CreateFreshTask(new FakeHttpMessageHandler(), new DolibarrIntegrationSettings { Enabled = false }, logger);
+
+        await task.ExecuteAsync();
+
+        logger.Verify(l => l.InformationAsync(
+            It.Is<string>(message => message.Contains("drain skipped") && message.Contains("enabled=False") && message.Contains("urlValid=False")),
+            It.IsAny<Exception>(),
+            It.IsAny<Customer>()), Times.Once);
+    }
+
+    [Test]
+    public async Task ItLogsAnIdleDrainWhenNothingIsEligible()
+    {
+        var logger = new Mock<ILogger>();
+        var (_, task) = CreateFreshTask(new FakeHttpMessageHandler(), ConfiguredSettings(), logger);
+
+        await task.ExecuteAsync();
+
+        logger.Verify(l => l.InformationAsync(
+            It.Is<string>(message => message.Contains("drain idle")),
+            It.IsAny<Exception>(),
+            It.IsAny<Customer>()), Times.Once);
+    }
+
+    [Test]
+    public async Task ItLogsEachStepOfADeliveredOrderWithoutTheToken()
+    {
+        var logger = new Mock<ILogger>();
+        var handler = new FakeHttpMessageHandler();
+        handler.EnqueueResponse(HttpStatusCode.OK,
+            "{\"already_completed\":false,\"items\":[{\"fk_product\":55,\"stock_movement_id\":900,\"stock_reel\":8}]}");
+        var settings = ConfiguredSettings();
+        settings.Token = "sekretni-drain-token-98765";
+        var (pendingPushService, task) = CreateFreshTask(handler, settings, logger);
+        await pendingPushService.InsertPendingPushesAsync([NewPendingPush(7001, 1, 55, 2)]);
+
+        await task.ExecuteAsync();
+
+        var messages = logger.Invocations
+            .Where(invocation => invocation.Method.Name == nameof(ILogger.InformationAsync))
+            .Select(invocation => (string)invocation.Arguments[0])
+            .ToList();
+
+        messages.Should().Contain(message => message.Contains("inserted 1 pending row(s)") && message.Contains("orderId=7001"));
+        messages.Should().Contain(message => message.Contains("claimed 1 row(s) of 1 order(s)"));
+        messages.Should().Contain(message => message.Contains("drain started") && message.Contains("rows=1"));
+        messages.Should().Contain(message => message.Contains("API call started") && message.Contains(DolibarrIntegrationDefaults.OrderCompletedPath)
+            && message.Contains("orderId=7001") && message.Contains("productId=55 qty=2") && message.Contains("target=https://dolibarr.example.com:443"));
+        messages.Should().Contain(message => message.Contains("API call succeeded") && message.Contains("status=200 (OK)")
+            && message.Contains("movementId=900") && message.Contains("elapsedMs="));
+        messages.Should().Contain(message => message.Contains("marked 1 row(s) as sent"));
+        messages.Should().Contain(message => message.Contains("drain completed") && message.Contains("elapsedMs="));
+
+        //no entry, at any level, may ever carry the API token
+        logger.Invocations.SelectMany(invocation => invocation.Arguments)
+            .OfType<string>()
+            .Should().NotContain(argument => argument.Contains(settings.Token));
+    }
+
+    [Test]
+    public async Task ItLogsARetryWarningThenParksTheRowWithAnErrorOnceTheAttemptCeilingIsReached()
+    {
+        var logger = new Mock<ILogger>();
+        var settings = ConfiguredSettings();
+        settings.MaxAttempts = 2;
+        settings.RetryBackoffBaseSeconds = 1;
+        var handler = new FakeHttpMessageHandler();
+        handler.EnqueueResponse(HttpStatusCode.InternalServerError, "{\"error\":\"boom\"}");
+        handler.EnqueueResponse(HttpStatusCode.InternalServerError, "{\"error\":\"boom\"}");
+        var (pendingPushService, task) = CreateFreshTask(handler, settings, logger);
+        await pendingPushService.InsertPendingPushesAsync([NewPendingPush(7002, 1, 55, 1)]);
+
+        await task.ExecuteAsync();
+
+        logger.Verify(l => l.WarningAsync(
+            It.Is<string>(message => message.Contains("will be retried after backoff") && message.Contains("orderId=7002") && message.Contains("attempt=1")),
+            It.IsAny<Exception>(),
+            It.IsAny<Customer>()), Times.Once);
+
+        //make the row eligible again without waiting out the backoff
+        var repository = GetService<IRepository<PendingPush>>();
+        var row = (await repository.Table.ToListAsync()).Single();
+        row.NextAttemptOnUtc = DateTime.UtcNow.AddSeconds(-1);
+        await repository.UpdateAsync(row);
+
+        await task.ExecuteAsync();
+
+        logger.Verify(l => l.ErrorAsync(
+            It.Is<string>(message => message.Contains("parked as failed after reaching maxAttempts=2") && message.Contains("orderId=7002")),
+            It.IsAny<Exception>(),
+            It.IsAny<Customer>()), Times.Once);
     }
 
     [Test]

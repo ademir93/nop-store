@@ -2,6 +2,7 @@ using Nop.Core;
 using Nop.Services.Common;
 using Nop.Services.Configuration;
 using Nop.Services.Localization;
+using Nop.Services.Logging;
 using Nop.Services.Plugins;
 using Nop.Services.ScheduleTasks;
 
@@ -16,6 +17,7 @@ public class DolibarrIntegrationPlugin : BasePlugin, IMiscPlugin
 
     private readonly ILanguageService _languageService;
     private readonly ILocalizationService _localizationService;
+    private readonly ILogger _logger;
     private readonly IScheduleTaskService _scheduleTaskService;
     private readonly ISettingService _settingService;
     private readonly IWebHelper _webHelper;
@@ -26,12 +28,14 @@ public class DolibarrIntegrationPlugin : BasePlugin, IMiscPlugin
 
     public DolibarrIntegrationPlugin(ILanguageService languageService,
         ILocalizationService localizationService,
+        ILogger logger,
         IScheduleTaskService scheduleTaskService,
         ISettingService settingService,
         IWebHelper webHelper)
     {
         _languageService = languageService;
         _localizationService = localizationService;
+        _logger = logger;
         _scheduleTaskService = scheduleTaskService;
         _settingService = settingService;
         _webHelper = webHelper;
@@ -55,6 +59,8 @@ public class DolibarrIntegrationPlugin : BasePlugin, IMiscPlugin
     /// <returns>A task that represents the asynchronous operation</returns>
     public override async Task InstallAsync()
     {
+        await _logger.InformationAsync("Dolibarr plugin install started");
+
         await _settingService.SaveSettingAsync(new DolibarrIntegrationSettings
         {
             Enabled = true,
@@ -97,6 +103,10 @@ public class DolibarrIntegrationPlugin : BasePlugin, IMiscPlugin
         await AddLocaleResourcesAsync();
 
         await base.InstallAsync();
+
+        await _logger.InformationAsync(
+            $"Dolibarr plugin installed: settings saved with defaults, schedule tasks registered ({DolibarrIntegrationDefaults.SyncProductsTask.Name} disabled, " +
+            $"{DolibarrIntegrationDefaults.DrainPendingPushesTask.Name} enabled every {DolibarrIntegrationDefaults.DrainPendingPushesTask.Period}s), locale resources added");
     }
 
     /// <summary>
@@ -112,6 +122,8 @@ public class DolibarrIntegrationPlugin : BasePlugin, IMiscPlugin
         await AddLocaleResourcesAsync();
 
         await base.UpdateAsync(currentVersion, targetVersion);
+
+        await _logger.InformationAsync($"Dolibarr plugin updated from {currentVersion} to {targetVersion}: locale resources refreshed");
     }
 
     /// <summary>
@@ -120,6 +132,8 @@ public class DolibarrIntegrationPlugin : BasePlugin, IMiscPlugin
     /// <returns>A task that represents the asynchronous operation</returns>
     public override async Task UninstallAsync()
     {
+        await _logger.InformationAsync("Dolibarr plugin uninstall started");
+
         await _settingService.DeleteSettingAsync<DolibarrIntegrationSettings>();
 
         var scheduleTask = await _scheduleTaskService.GetTaskByTypeAsync(DolibarrIntegrationDefaults.SyncProductsTask.Type);
@@ -133,6 +147,8 @@ public class DolibarrIntegrationPlugin : BasePlugin, IMiscPlugin
         await _localizationService.DeleteLocaleResourcesAsync("Plugins.Misc.DolibarrIntegration");
 
         await base.UninstallAsync();
+
+        await _logger.InformationAsync("Dolibarr plugin uninstalled: settings, schedule tasks and locale resources removed");
     }
 
     /// <summary>

@@ -5,6 +5,7 @@ using Nop.Core.Domain.Seo;
 using Nop.Core.Domain.Tax;
 using Nop.Plugin.Misc.DolibarrIntegration.Domain.Api.Transfers;
 using Nop.Services.Catalog;
+using Nop.Services.Logging;
 using Nop.Services.ScheduleTasks;
 using Nop.Services.Seo;
 
@@ -24,6 +25,7 @@ public class SyncProductsTask : IScheduleTask
     #region Fields
 
     private readonly DolibarrIntegrationSettings _dolibarrIntegrationSettings;
+    private readonly ILogger _logger;
     private readonly IProductAttributeParser _productAttributeParser;
     private readonly IProductAttributeService _productAttributeService;
     private readonly IProductService _productService;
@@ -36,6 +38,7 @@ public class SyncProductsTask : IScheduleTask
     #region Ctor
 
     public SyncProductsTask(DolibarrIntegrationSettings dolibarrIntegrationSettings,
+        ILogger logger,
         IProductAttributeParser productAttributeParser,
         IProductAttributeService productAttributeService,
         IProductService productService,
@@ -44,6 +47,7 @@ public class SyncProductsTask : IScheduleTask
         TaxSettings taxSettings)
     {
         _dolibarrIntegrationSettings = dolibarrIntegrationSettings;
+        _logger = logger;
         _productAttributeParser = productAttributeParser;
         _productAttributeService = productAttributeService;
         _productService = productService;
@@ -337,9 +341,10 @@ public class SyncProductsTask : IScheduleTask
     /// task is registered disabled, so nopCommerce never calls this method on its own. Kept as the
     /// entry point the pull flow will use once it is implemented.
     /// </remarks>
-    public Task ExecuteAsync()
+    public async Task ExecuteAsync()
     {
-        return Task.CompletedTask;
+        //without this line an enabled task looks like it ran and found nothing to do
+        await _logger.InformationAsync("Dolibarr product sync skipped: the inbound pull flow (Dolibarr to nopCommerce) is not implemented, nothing was pulled");
     }
 
     /// <summary>
@@ -357,24 +362,43 @@ public class SyncProductsTask : IScheduleTask
 
         var isUpdate = item.NopProductId.HasValue;
 
-        if (!isUpdate && _dolibarrIntegrationSettings.WarehouseId == 0)
-            throw new InvalidOperationException("Dolibarr integration warehouse is not configured");
+        var lineDescription = $"transferLineId={item.LineId}, ref={item.Ref}, qty={item.Qty}, " +
+            $"attributes={item.Attributes?.Count ?? 0}, nopProductId={item.NopProductId}";
 
-        //create or update runs atomically
+        if (!isUpdate && _dolibarrIntegrationSettings.WarehouseId == 0)
+        {
+            await _logger.ErrorAsync($"Dolibarr product sync failed: the integration warehouse is not configured, {lineDescription}");
+
+            throw new InvalidOperationException("Dolibarr integration warehouse is not configured");
+        }
+
+        await _logger.InformationAsync($"Dolibarr product sync started ({(isUpdate ? "update" : "create")}): {lineDescription}");
+
+        //create or update runs atomically. Nothing is logged while the scope is open: a log entry written
+        //inside it would be rolled back together with a failed sync, taking away the very trail needed to
+        //diagnose it
+        (Product product, ProductAttributeCombination combination) result;
         try
         {
-            using var transaction = new TransactionScope(TransactionScopeAsyncFlowOption.Enabled);
-            var result = isUpdate ? await UpdateProductAsync(item) : await CreateProductAsync(item);
-            transaction.Complete();
-
-            return result;
+            using (var transaction = new TransactionScope(TransactionScopeAsyncFlowOption.Enabled))
+            {
+                result = isUpdate ? await UpdateProductAsync(item) : await CreateProductAsync(item);
+                transaction.Complete();
+            }
         }
-        catch
+        catch (Exception exception)
         {
             //the transaction is rolled back, drop cache entries populated inside it
             await ClearCatalogCacheAsync();
+            await _logger.ErrorAsync($"Dolibarr product sync failed and was rolled back: {lineDescription}", exception);
             throw;
         }
+
+        await _logger.InformationAsync(
+            $"Dolibarr product sync succeeded ({(isUpdate ? "update" : "create")}): {lineDescription}, productId={result.product.Id}, " +
+            $"combinationId={result.combination?.Id}, stockQuantity={result.combination?.StockQuantity ?? result.product.StockQuantity}");
+
+        return result;
     }
 
     #endregion

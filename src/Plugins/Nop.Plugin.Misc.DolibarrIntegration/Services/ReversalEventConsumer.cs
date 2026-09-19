@@ -3,6 +3,7 @@ using Nop.Core.Domain.Payments;
 using Nop.Core.Events;
 using Nop.Plugin.Misc.DolibarrIntegration.Domain;
 using Nop.Services.Events;
+using Nop.Services.Logging;
 using Nop.Services.Orders;
 
 namespace Nop.Plugin.Misc.DolibarrIntegration.Services;
@@ -29,6 +30,7 @@ public class ReversalEventConsumer :
     #region Fields
 
     protected readonly DolibarrIntegrationSettings _dolibarrIntegrationSettings;
+    protected readonly ILogger _logger;
     protected readonly IOrderService _orderService;
     protected readonly PendingPushService _pendingPushService;
 
@@ -37,10 +39,12 @@ public class ReversalEventConsumer :
     #region Ctor
 
     public ReversalEventConsumer(DolibarrIntegrationSettings dolibarrIntegrationSettings,
+        ILogger logger,
         IOrderService orderService,
         PendingPushService pendingPushService)
     {
         _dolibarrIntegrationSettings = dolibarrIntegrationSettings;
+        _logger = logger;
         _orderService = orderService;
         _pendingPushService = pendingPushService;
     }
@@ -48,6 +52,16 @@ public class ReversalEventConsumer :
     #endregion
 
     #region Utilities
+
+    /// <summary>
+    /// Log that an event was not handled because the integration is disabled or has no usable URL
+    /// </summary>
+    /// <returns>A task that represents the asynchronous operation</returns>
+    protected async Task LogNotConfiguredAsync()
+    {
+        await _logger.InformationAsync(
+            $"Dolibarr reversal: event ignored, integration is not configured (enabled={_dolibarrIntegrationSettings.Enabled})");
+    }
 
     /// <summary>
     /// Queue a reversal for every line of an order, unless one is already queued under the same
@@ -59,11 +73,19 @@ public class ReversalEventConsumer :
     protected async Task QueueWholeOrderReversalAsync(Order order, string reversalId)
     {
         if (await _pendingPushService.HasReversalAsync(order.Id, reversalId))
+        {
+            await _logger.InformationAsync($"Dolibarr reversal: order {order.Id} already has reversal {reversalId} queued, nothing to do");
+
             return;
+        }
 
         var orderItems = await _orderService.GetOrderItemsAsync(order.Id);
         if (orderItems.Count == 0)
+        {
+            await _logger.InformationAsync($"Dolibarr reversal: order {order.Id} has no order items, reversal {reversalId} not queued");
+
             return;
+        }
 
         var pendingPushes = new List<PendingPush>();
         foreach (var orderItem in orderItems)
@@ -71,9 +93,23 @@ public class ReversalEventConsumer :
             //a narrower reversal (an accepted return of part of this line) may already have claimed some
             //of its quantity; claiming the full original quantity again would make Dolibarr refuse the
             //whole call as over-reversing that line, since it enforces this per line, not per call
-            var outstanding = orderItem.Quantity - await _pendingPushService.GetClaimedReversalQuantityAsync(orderItem.Id);
+            var claimed = await _pendingPushService.GetClaimedReversalQuantityAsync(orderItem.Id);
+            var outstanding = orderItem.Quantity - claimed;
             if (outstanding <= 0)
+            {
+                await _logger.InformationAsync(
+                    $"Dolibarr reversal {reversalId}: order item {orderItem.Id} of order {order.Id} is fully claimed by earlier reversals " +
+                    $"(qty={orderItem.Quantity}, claimed={claimed}), skipped");
+
                 continue;
+            }
+
+            if (claimed > 0)
+            {
+                await _logger.InformationAsync(
+                    $"Dolibarr reversal {reversalId}: order item {orderItem.Id} of order {order.Id} is partly claimed by earlier reversals " +
+                    $"(qty={orderItem.Quantity}, claimed={claimed}), queuing the outstanding {outstanding}");
+            }
 
             pendingPushes.Add(new PendingPush
             {
@@ -89,7 +125,13 @@ public class ReversalEventConsumer :
         }
 
         if (pendingPushes.Count == 0)
+        {
+            await _logger.InformationAsync($"Dolibarr reversal {reversalId}: every line of order {order.Id} is already reversed, nothing queued");
+
             return;
+        }
+
+        await _logger.InformationAsync($"Dolibarr reversal {reversalId}: queuing {pendingPushes.Count} line(s) of order {order.Id}");
 
         await _pendingPushService.InsertPendingPushesAsync(pendingPushes);
     }
@@ -108,11 +150,23 @@ public class ReversalEventConsumer :
     public async Task HandleEventAsync(OrderStatusChangedEvent eventMessage)
     {
         if (!DolibarrHttpClient.IsConfigured(_dolibarrIntegrationSettings))
+        {
+            await LogNotConfiguredAsync();
+
             return;
+        }
 
         var order = eventMessage.Order;
         if (order.OrderStatus != OrderStatus.Cancelled || order.PaymentStatus != PaymentStatus.Paid)
+        {
+            await _logger.InformationAsync(
+                $"Dolibarr reversal: order {order.Id} status change ignored (orderStatus={order.OrderStatus}, paymentStatus={order.PaymentStatus}), " +
+                "only a paid order that is cancelled is reversed");
+
             return;
+        }
+
+        await _logger.InformationAsync($"Dolibarr reversal: order {order.Id} was cancelled after payment");
 
         await QueueWholeOrderReversalAsync(order, $"CANCEL-{order.Id}");
     }
@@ -127,11 +181,23 @@ public class ReversalEventConsumer :
     public async Task HandleEventAsync(OrderRefundedEvent eventMessage)
     {
         if (!DolibarrHttpClient.IsConfigured(_dolibarrIntegrationSettings))
+        {
+            await LogNotConfiguredAsync();
+
             return;
+        }
 
         var order = eventMessage.Order;
         if (order.RefundedAmount < order.OrderTotal)
+        {
+            await _logger.InformationAsync(
+                $"Dolibarr reversal: order {order.Id} partial refund ignored (refunded={order.RefundedAmount}, total={order.OrderTotal}), " +
+                "only a refund that clears the order in full is reversed");
+
             return;
+        }
+
+        await _logger.InformationAsync($"Dolibarr reversal: order {order.Id} was refunded in full (refunded={order.RefundedAmount}, total={order.OrderTotal})");
 
         await QueueWholeOrderReversalAsync(order, $"REFUND-{order.Id}");
     }
@@ -149,19 +215,41 @@ public class ReversalEventConsumer :
     public async Task HandleEventAsync(EntityUpdatedEvent<ReturnRequest> eventMessage)
     {
         if (!DolibarrHttpClient.IsConfigured(_dolibarrIntegrationSettings))
+        {
+            await LogNotConfiguredAsync();
+
             return;
+        }
 
         var returnRequest = eventMessage.Entity;
         if (returnRequest.ReturnRequestStatus != ReturnRequestStatus.ItemsRefunded || returnRequest.ReturnedQuantity <= 0)
+        {
+            await _logger.InformationAsync(
+                $"Dolibarr reversal: return request {returnRequest.Id} update ignored (status={returnRequest.ReturnRequestStatus}, " +
+                $"returnedQuantity={returnRequest.ReturnedQuantity}), only items refunded with a returned quantity is reversed");
+
             return;
+        }
 
         var orderItem = await _orderService.GetOrderItemByIdAsync(returnRequest.OrderItemId);
         if (orderItem is null)
+        {
+            await _logger.WarningAsync(
+                $"Dolibarr reversal: return request {returnRequest.Id} not reversed, its order item {returnRequest.OrderItemId} was not found");
+
             return;
+        }
 
         var reversalId = $"RETURN-{returnRequest.Id}";
         if (await _pendingPushService.HasReversalAsync(orderItem.OrderId, reversalId))
+        {
+            await _logger.InformationAsync($"Dolibarr reversal: order {orderItem.OrderId} already has reversal {reversalId} queued, nothing to do");
+
             return;
+        }
+
+        await _logger.InformationAsync(
+            $"Dolibarr reversal {reversalId}: queuing order item {orderItem.Id} of order {orderItem.OrderId}, qty={returnRequest.ReturnedQuantity}");
 
         await _pendingPushService.InsertPendingPushesAsync([new PendingPush
         {

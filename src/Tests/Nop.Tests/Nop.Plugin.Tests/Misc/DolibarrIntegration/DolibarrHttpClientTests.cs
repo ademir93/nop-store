@@ -488,6 +488,148 @@ public class DolibarrHttpClientTests
         response.PendingTransfers.Should().Be(2);
     }
 
+    private static List<string> CaptureInformation(Mock<ILogger> logger)
+    {
+        var messages = new List<string>();
+        logger.Setup(l => l.InformationAsync(It.IsAny<string>(), It.IsAny<Exception>(), It.IsAny<Customer>()))
+            .Callback<string, Exception, Customer>((message, _, _) => messages.Add(message))
+            .Returns(Task.CompletedTask);
+
+        return messages;
+    }
+
+    [Test]
+    public async Task ItLogsTheRequestAndTheOutcomeOfASuccessfulOrderCompletedCallWithoutTheToken()
+    {
+        var handler = new FakeHttpMessageHandler();
+        handler.EnqueueResponse(HttpStatusCode.OK,
+            "{\"already_completed\":false,\"items\":[{\"fk_product\":55,\"stock_movement_id\":900,\"stock_reel\":8}]}");
+        var logger = new Mock<ILogger>();
+        var messages = CaptureInformation(logger);
+
+        await CreateClient(handler, logger).NotifyOrderCompletedAsync(new OrderCompletedRequest
+        {
+            OrderId = 1001,
+            Items = [new OrderCompletedRequestItem { ProductId = 55, Attribute = "Size", AttributeValue = "M", Quantity = 2 }]
+        });
+
+        messages.Should().HaveCount(2);
+        messages[0].Should().Contain("API call started").And.Contain(DolibarrIntegrationDefaults.OrderCompletedPath)
+            .And.Contain("target=https://dolibarr.example.com:443").And.Contain("orderId=1001").And.Contain("productId=55 qty=2 Size=M");
+        messages[1].Should().Contain("API call succeeded").And.Contain("status=200 (OK)").And.Contain("alreadyCompleted=False")
+            .And.Contain("productId=55 movementId=900 stock=8").And.Contain("elapsedMs=");
+        messages.Should().OnlyContain(message => !message.Contains(SecretToken));
+    }
+
+    [Test]
+    public async Task ItLogsAReplayedOrderCompletedCallAsAlreadyCompleted()
+    {
+        var handler = new FakeHttpMessageHandler();
+        handler.EnqueueResponse(HttpStatusCode.OK, "{\"already_completed\":true,\"items\":[]}");
+        var logger = new Mock<ILogger>();
+        var messages = CaptureInformation(logger);
+
+        await CreateClient(handler, logger).NotifyOrderCompletedAsync(new OrderCompletedRequest { OrderId = 1001 });
+
+        messages.Should().Contain(message => message.Contains("API call succeeded") && message.Contains("alreadyCompleted=True"));
+    }
+
+    [Test]
+    public async Task ItLogsAWarningWhenASuccessfulCallHasNoUsableBody()
+    {
+        var handler = new FakeHttpMessageHandler();
+        handler.EnqueueResponse(HttpStatusCode.OK, "null");
+        var logger = new Mock<ILogger>();
+
+        await CreateClient(handler, logger).NotifyOrderCompletedAsync(new OrderCompletedRequest { OrderId = 1001 });
+
+        logger.Verify(l => l.WarningAsync(
+            It.Is<string>(message => message.Contains("no usable body") && message.Contains("orderId=1001")),
+            It.IsAny<Exception>(),
+            It.IsAny<Customer>()), Times.Once);
+    }
+
+    [Test]
+    public async Task ItLogsTheRequestAndTheOutcomeOfASuccessfulReversalCall()
+    {
+        var handler = new FakeHttpMessageHandler();
+        handler.EnqueueResponse(HttpStatusCode.OK,
+            "{\"already_reversed\":false,\"items\":[{\"fk_product\":55,\"stock_movement_id\":901,\"stock_in_webshop_warehouse\":10}]}");
+        var logger = new Mock<ILogger>();
+        var messages = CaptureInformation(logger);
+
+        await CreateClient(handler, logger).NotifyOrderReversalAsync(new OrderReversalRequest
+        {
+            OrderId = 1001,
+            ReversalId = "CANCEL-1001",
+            Items = [new OrderReversalRequestItem { ProductId = 55, Quantity = 2 }]
+        });
+
+        messages.Should().HaveCount(2);
+        messages[0].Should().Contain("API call started").And.Contain(DolibarrIntegrationDefaults.OrderReversalPath)
+            .And.Contain("reversalId=CANCEL-1001").And.Contain("productId=55 qty=2");
+        messages[1].Should().Contain("API call succeeded").And.Contain("alreadyReversed=False").And.Contain("productId=55 movementId=901 stock=10");
+    }
+
+    [Test]
+    public async Task ItLogsTheRequestAndTheOutcomeOfAStatusCall()
+    {
+        var handler = new FakeHttpMessageHandler();
+        handler.EnqueueResponse(HttpStatusCode.OK,
+            "{\"status\":\"ok\",\"dolibarr_version\":\"19.0.1\",\"module_version\":\"1.2\",\"server_time\":\"2026-01-01T00:00:00Z\",\"webshop_warehouse_id\":3,\"pending_transfers\":2}");
+        var logger = new Mock<ILogger>();
+        var messages = CaptureInformation(logger);
+
+        await CreateClient(handler, logger).GetStatusAsync();
+
+        messages.Should().HaveCount(2);
+        messages[0].Should().Contain("API call started").And.Contain(DolibarrIntegrationDefaults.StatusPath);
+        messages[1].Should().Contain("API call succeeded").And.Contain("dolibarrVersion=19.0.1").And.Contain("moduleVersion=1.2")
+            .And.Contain("pendingTransfers=2");
+    }
+
+    [Test]
+    public async Task ItNeverLogsCredentialsEmbeddedInTheConfiguredUrl()
+    {
+        var settings = new DolibarrIntegrationSettings { Enabled = true, Url = "https://admin:hunter2@dolibarr.example.com/erp/", Token = SecretToken };
+        var handler = new FakeHttpMessageHandler();
+        handler.EnqueueResponse(HttpStatusCode.OK, "{\"already_completed\":false,\"items\":[]}");
+        var logger = new Mock<ILogger>();
+        var messages = CaptureInformation(logger);
+
+        await new DolibarrHttpClient(new HttpClient(handler), settings, logger.Object)
+            .NotifyOrderCompletedAsync(new OrderCompletedRequest { OrderId = 1001 });
+
+        messages.Should().OnlyContain(message => !message.Contains("hunter2") && !message.Contains("admin:"));
+        messages[0].Should().Contain("target=https://dolibarr.example.com:443");
+    }
+
+    [Test]
+    public async Task ItLogsAPendingTransfersCallAndFailsLoudlyOnANonSuccessStatus()
+    {
+        var okHandler = new FakeHttpMessageHandler();
+        okHandler.EnqueueResponse(HttpStatusCode.OK, "{\"count\":0,\"transfers\":[]}");
+        var okLogger = new Mock<ILogger>();
+        var messages = CaptureInformation(okLogger);
+
+        await CreateClient(okHandler, okLogger).GetPendingTransfersAsync(limit: 10, warehouseId: 3);
+
+        messages.Should().Contain(message => message.Contains("API call started") && message.Contains("limit=10") && message.Contains("warehouseId=3"));
+        messages.Should().Contain(message => message.Contains("pending transfers received") && message.Contains("count=0"));
+
+        var failingHandler = new FakeHttpMessageHandler();
+        failingHandler.EnqueueResponse(HttpStatusCode.InternalServerError, "{\"error\":\"boom\"}");
+        var failingLogger = new Mock<ILogger>();
+
+        Func<Task> act = () => CreateClient(failingHandler, failingLogger).GetPendingTransfersAsync();
+
+        await act.Should().ThrowAsync<HttpRequestException>();
+        failingLogger.Verify(l => l.ErrorAsync(
+            It.Is<string>(message => message.Contains(DolibarrIntegrationDefaults.PendingTransfersPath) && message.Contains("500")),
+            It.IsAny<Exception>(),
+            It.IsAny<Customer>()), Times.Once);
+    }
+
     [Test]
     public async Task ItThrowsRatherThanReturningNullWhenAStatusCallGetsA200WithANonJsonBody()
     {

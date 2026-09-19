@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Nop.Plugin.Misc.DolibarrIntegration.Domain;
 using Nop.Plugin.Misc.DolibarrIntegration.Domain.Api.Orders;
 using Nop.Plugin.Misc.DolibarrIntegration.Exceptions;
@@ -152,7 +153,15 @@ public class DrainPendingPushesTask : IScheduleTask
     public async Task ExecuteAsync()
     {
         if (!DolibarrHttpClient.IsConfigured(_dolibarrIntegrationSettings))
+        {
+            await _logger.InformationAsync(
+                $"Dolibarr drain skipped: integration is not configured (enabled={_dolibarrIntegrationSettings.Enabled}, " +
+                $"urlValid={DolibarrHttpClient.IsValidBaseUrl(_dolibarrIntegrationSettings.Url, out _)})");
+
             return;
+        }
+
+        var stopwatch = Stopwatch.StartNew();
 
         var batchSize = _dolibarrIntegrationSettings.DrainBatchSize > 0
             ? _dolibarrIntegrationSettings.DrainBatchSize
@@ -160,9 +169,16 @@ public class DrainPendingPushesTask : IScheduleTask
 
         var pendingPushes = await _pendingPushService.ClaimPendingPushesForDrainAsync(batchSize);
         if (pendingPushes.Count == 0)
+        {
+            await _logger.InformationAsync($"Dolibarr drain idle: no rows eligible for delivery (batchSize={batchSize})");
+
             return;
+        }
 
         var orderGroups = pendingPushes.GroupBy(pendingPush => pendingPush.OrderId).ToList();
+
+        await _logger.InformationAsync(
+            $"Dolibarr drain started: rows={pendingPushes.Count}, orders={orderGroups.Count}, batchSize={batchSize}");
 
         var applied = 0;
         var alreadyApplied = 0;
@@ -223,7 +239,8 @@ public class DrainPendingPushesTask : IScheduleTask
 
         await _logger.InformationAsync(
             $"Dolibarr drain completed: batchSize={orderGroups.Count}, applied={applied}, alreadyApplied={alreadyApplied}, failed={failed}, parked={parked}, " +
-            $"reversalApplied={reversalApplied}, reversalAlreadyApplied={reversalAlreadyApplied}, reversalFailed={reversalFailed}, reversalParked={reversalParked}");
+            $"reversalApplied={reversalApplied}, reversalAlreadyApplied={reversalAlreadyApplied}, reversalFailed={reversalFailed}, reversalParked={reversalParked}, " +
+            $"elapsedMs={stopwatch.ElapsedMilliseconds}");
     }
 
     #endregion
