@@ -1,9 +1,12 @@
 using FluentAssertions;
 using FluentMigrator.Runner;
+using Moq;
+using Nop.Core.Domain.Customers;
 using Nop.Data;
 using Nop.Plugin.Misc.DolibarrIntegration;
 using Nop.Plugin.Misc.DolibarrIntegration.Domain;
 using Nop.Plugin.Misc.DolibarrIntegration.Services;
+using Nop.Services.Logging;
 using Nop.Tests.Nop.Services.Tests;
 using NUnit.Framework;
 
@@ -24,8 +27,8 @@ public class PendingPushServiceTests : ServiceTest
         await GetService<IRepository<PendingPush>>().TruncateAsync();
     }
 
-    private static PendingPushService CreateService() =>
-        new(new DolibarrIntegrationSettings(), GetService<IRepository<PendingPush>>());
+    private static PendingPushService CreateService(Mock<ILogger> logger = null, DolibarrIntegrationSettings settings = null) =>
+        new(settings ?? new DolibarrIntegrationSettings(), (logger ?? new Mock<ILogger>()).Object, GetService<IRepository<PendingPush>>());
 
     private static PendingPush NewPendingPush(int orderId, int productId, PendingPushState state,
         int attemptCount = 0, DateTime? lastAttemptOnUtc = null, string lastError = null) => new()
@@ -141,6 +144,69 @@ public class PendingPushServiceTests : ServiceTest
 
         recentFailures.Should().HaveCount(2);
         recentFailures[0].Id.Should().BeGreaterThan(recentFailures[1].Id);
+    }
+
+    [Test]
+    public async Task ItLogsWhatWasQueuedAndWhatWasClaimed()
+    {
+        var logger = new Mock<ILogger>();
+        var service = CreateService(logger);
+
+        await service.InsertPendingPushesAsync([NewPendingPush(2001, 55, PendingPushState.Pending)]);
+        await service.ClaimPendingPushesForDrainAsync(10);
+
+        logger.Verify(l => l.InformationAsync(
+            It.Is<string>(message => message.Contains("inserted 1 pending row(s)") && message.Contains("orderId=2001") && message.Contains("productId=55")),
+            It.IsAny<Exception>(),
+            It.IsAny<Customer>()), Times.Once);
+        logger.Verify(l => l.InformationAsync(
+            It.Is<string>(message => message.Contains("claimed 1 row(s) of 1 order(s)") && message.Contains("batchSize=10") && message.Contains("claimToken=")),
+            It.IsAny<Exception>(),
+            It.IsAny<Customer>()), Times.Once);
+    }
+
+    [Test]
+    public async Task ItLogsARetryAsAWarningAndAParkedRowAsAnError()
+    {
+        var logger = new Mock<ILogger>();
+        var service = CreateService(logger, new DolibarrIntegrationSettings { MaxAttempts = 2 });
+        await service.InsertPendingPushesAsync([NewPendingPush(2002, 55, PendingPushState.Pending)]);
+        var claimed = await service.ClaimPendingPushesForDrainAsync(10);
+
+        await service.RecordFailedAttemptAsync(claimed, "Dolibarr said no");
+
+        logger.Verify(l => l.WarningAsync(
+            It.Is<string>(message => message.Contains("will be retried after backoff") && message.Contains("attempt=1") && message.Contains("Dolibarr said no")),
+            It.IsAny<Exception>(),
+            It.IsAny<Customer>()), Times.Once);
+        logger.Verify(l => l.ErrorAsync(It.IsAny<string>(), It.IsAny<Exception>(), It.IsAny<Customer>()), Times.Never);
+
+        await service.RecordFailedAttemptAsync(claimed, "Dolibarr said no again");
+
+        logger.Verify(l => l.ErrorAsync(
+            It.Is<string>(message => message.Contains("parked as failed after reaching maxAttempts=2") && message.Contains("attempt=2") && message.Contains("Dolibarr said no again")),
+            It.IsAny<Exception>(),
+            It.IsAny<Customer>()), Times.Once);
+    }
+
+    [Test]
+    public async Task ItLogsARequeueAndARequeueThatFoundNothing()
+    {
+        var logger = new Mock<ILogger>();
+        var service = CreateService(logger);
+        await service.InsertPendingPushesAsync([NewPendingPush(2003, 55, PendingPushState.Failed, attemptCount: 3, lastAttemptOnUtc: DateTime.UtcNow)]);
+
+        await service.RequeueFailedPushesByOrderIdAsync(2003);
+        await service.RequeueFailedPushesByOrderIdAsync(2999);
+
+        logger.Verify(l => l.InformationAsync(
+            It.Is<string>(message => message.Contains("requeued 1 failed row(s) of order 2003")),
+            It.IsAny<Exception>(),
+            It.IsAny<Customer>()), Times.Once);
+        logger.Verify(l => l.InformationAsync(
+            It.Is<string>(message => message.Contains("order 2999") && message.Contains("no rows parked as failed")),
+            It.IsAny<Exception>(),
+            It.IsAny<Customer>()), Times.Once);
     }
 
     [Test]

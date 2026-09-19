@@ -1,12 +1,15 @@
 using FluentAssertions;
 using FluentMigrator.Runner;
+using Moq;
 using Nop.Core.Domain.Catalog;
+using Nop.Core.Domain.Customers;
 using Nop.Core.Domain.Orders;
 using Nop.Data;
 using Nop.Plugin.Misc.DolibarrIntegration;
 using Nop.Plugin.Misc.DolibarrIntegration.Domain;
 using Nop.Plugin.Misc.DolibarrIntegration.Services;
 using Nop.Services.Catalog;
+using Nop.Services.Logging;
 using Nop.Services.Orders;
 using Nop.Tests.Nop.Services.Tests;
 using NUnit.Framework;
@@ -44,7 +47,7 @@ public class EventConsumerTests : ServiceTest
         _orderService = GetService<IOrderService>();
         _productAttributeParser = GetService<IProductAttributeParser>();
         _productAttributeService = GetService<IProductAttributeService>();
-        _pendingPushService = new PendingPushService(ConfiguredSettings, GetService<IRepository<PendingPush>>());
+        _pendingPushService = new PendingPushService(ConfiguredSettings, new Mock<ILogger>().Object, GetService<IRepository<PendingPush>>());
 
         var productService = GetService<IProductService>();
 
@@ -255,9 +258,58 @@ public class EventConsumerTests : ServiceTest
         });
     }
 
-    private EventConsumer CreateConsumer(DolibarrIntegrationSettings settings)
+    private EventConsumer CreateConsumer(DolibarrIntegrationSettings settings, Mock<ILogger> logger = null)
     {
-        return new EventConsumer(settings, _orderService, _pendingPushService, _productAttributeParser, _productAttributeService);
+        return new EventConsumer(settings, (logger ?? new Mock<ILogger>()).Object, _orderService, _pendingPushService,
+            _productAttributeParser, _productAttributeService);
+    }
+
+    [Test]
+    public async Task ItLogsWhyAPaidOrderWasNotQueuedWhenUnconfigured()
+    {
+        var logger = new Mock<ILogger>();
+        var consumer = CreateConsumer(new DolibarrIntegrationSettings(), logger);
+
+        await consumer.HandleEventAsync(new OrderPaidEvent(_order));
+
+        logger.Verify(l => l.InformationAsync(
+            It.Is<string>(message => message.Contains($"order {_order.Id} not queued") && message.Contains("not configured")),
+            It.IsAny<Exception>(),
+            It.IsAny<Customer>()), Times.Once);
+    }
+
+    [Test]
+    public async Task ItLogsAReceivedPaidOrderAndThatItHasNothingToQueue()
+    {
+        //an order without items, so this test queues nothing that the shared order's tests would trip over
+        var logger = new Mock<ILogger>();
+        var consumer = CreateConsumer(ConfiguredSettings, logger);
+
+        await consumer.HandleEventAsync(new OrderPaidEvent(_orderWithNoItems));
+
+        logger.Verify(l => l.InformationAsync(
+            It.Is<string>(message => message.Contains($"order {_orderWithNoItems.Id} received, 0 order item(s)")),
+            It.IsAny<Exception>(),
+            It.IsAny<Customer>()), Times.Once);
+        logger.Verify(l => l.InformationAsync(
+            It.Is<string>(message => message.Contains($"order {_orderWithNoItems.Id} has nothing to queue")),
+            It.IsAny<Exception>(),
+            It.IsAny<Customer>()), Times.Once);
+    }
+
+    [Test]
+    public async Task ItLogsTheOrderWhenAnOrderItemCannotBeMappedAndStillThrows()
+    {
+        var logger = new Mock<ILogger>();
+        var consumer = CreateConsumer(ConfiguredSettings, logger);
+
+        Func<Task> act = () => consumer.HandleEventAsync(new OrderPaidEvent(_orderMissingTheSizeAttribute));
+
+        await act.Should().ThrowAsync<InvalidOperationException>();
+        logger.Verify(l => l.ErrorAsync(
+            It.Is<string>(message => message.Contains($"order {_orderMissingTheSizeAttribute.Id} could not be queued")),
+            It.IsAny<InvalidOperationException>(),
+            It.IsAny<Customer>()), Times.Once);
     }
 
     [Test]

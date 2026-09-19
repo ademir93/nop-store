@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Text;
 using Microsoft.AspNetCore.WebUtilities;
@@ -67,6 +68,17 @@ public class DolibarrHttpClient
     }
 
     /// <summary>
+    /// Describe a base URL for log entries: scheme, host and port only - never the path, and never any
+    /// credentials embedded in the URL
+    /// </summary>
+    /// <param name="url">The URL to describe</param>
+    /// <returns>The description, or "invalid" when the URL is not a usable base URL</returns>
+    public static string DescribeBaseUrl(string url)
+    {
+        return IsValidBaseUrl(url, out var baseUri) ? $"{baseUri.Scheme}://{baseUri.Host}:{baseUri.Port}" : "invalid";
+    }
+
+    /// <summary>
     /// Get whether the integration is enabled and holds a usable base URL
     /// </summary>
     /// <param name="dolibarrIntegrationSettings">Plugin settings</param>
@@ -92,6 +104,9 @@ public class DolibarrHttpClient
     /// </exception>
     public async Task<StatusResponse> GetStatusAsync()
     {
+        await LogRequestAsync(DolibarrIntegrationDefaults.StatusPath, details: null);
+        var stopwatch = Stopwatch.StartNew();
+
         HttpResponseMessage httpResponse;
         try
         {
@@ -118,7 +133,13 @@ public class DolibarrHttpClient
 
         try
         {
-            return JsonConvert.DeserializeObject<StatusResponse>(responseString ?? string.Empty);
+            var status = JsonConvert.DeserializeObject<StatusResponse>(responseString ?? string.Empty);
+
+            await LogSuccessAsync(DolibarrIntegrationDefaults.StatusPath, httpResponse.StatusCode, stopwatch.Elapsed,
+                $"dolibarrVersion={status?.DolibarrVersion}, moduleVersion={status?.ModuleVersion}, " +
+                $"webshopWarehouseId={status?.WebshopWarehouseId}, pendingTransfers={status?.PendingTransfers}");
+
+            return status;
         }
         catch (JsonException exception)
         {
@@ -150,12 +171,15 @@ public class DolibarrHttpClient
             ["include_failed"] = includeFailed ? "1" : "0"
         });
 
-        var httpResponse = await _httpClient.GetAsync(requestPath);
-        httpResponse.EnsureSuccessStatusCode();
+        var responseString = await SendLoggedAsync(DolibarrIntegrationDefaults.PendingTransfersPath,
+            $"limit={limit}, warehouseId={warehouseId}, includeFailed={includeFailed}", () => _httpClient.GetAsync(requestPath));
 
-        var responseString = await httpResponse.Content.ReadAsStringAsync();
+        var response = JsonConvert.DeserializeObject<TransfersPendingResponse>(responseString ?? string.Empty);
+        await _logger.InformationAsync(
+            $"Dolibarr pending transfers received: count={response?.Count}, " +
+            $"transfers=[{string.Join(", ", response?.Transfers?.Select(transfer => $"transferId={transfer.TransferId} ref={transfer.Ref} lines={transfer.Lines?.Count}") ?? [])}]");
 
-        return JsonConvert.DeserializeObject<TransfersPendingResponse>(responseString ?? string.Empty);
+        return response;
     }
 
     /// <summary>
@@ -165,12 +189,15 @@ public class DolibarrHttpClient
     /// <returns>The asynchronous task whose result contains the transfer</returns>
     public async Task<Transfer> GetTransferAsync(int transferId)
     {
-        var httpResponse = await _httpClient.GetAsync(DolibarrIntegrationDefaults.TransferPath(transferId));
-        httpResponse.EnsureSuccessStatusCode();
+        var transferPath = DolibarrIntegrationDefaults.TransferPath(transferId);
 
-        var responseString = await httpResponse.Content.ReadAsStringAsync();
+        var responseString = await SendLoggedAsync(transferPath, $"transferId={transferId}", () => _httpClient.GetAsync(transferPath));
 
-        return JsonConvert.DeserializeObject<Transfer>(responseString ?? string.Empty);
+        var transfer = JsonConvert.DeserializeObject<Transfer>(responseString ?? string.Empty);
+        await _logger.InformationAsync(
+            $"Dolibarr transfer received: transferId={transfer?.TransferId}, ref={transfer?.Ref}, status={transfer?.Status}, lines={transfer?.Lines?.Count}");
+
+        return transfer;
     }
 
     /// <summary>
@@ -182,13 +209,19 @@ public class DolibarrHttpClient
     public async Task<TransferAckResponse> AckTransferAsync(int transferId, TransferAckRequest request)
     {
         var requestContent = new StringContent(JsonConvert.SerializeObject(request), Encoding.UTF8, MimeTypes.ApplicationJson);
+        var ackPath = DolibarrIntegrationDefaults.TransferAckPath(transferId);
 
-        var httpResponse = await _httpClient.PostAsync(DolibarrIntegrationDefaults.TransferAckPath(transferId), requestContent);
-        httpResponse.EnsureSuccessStatusCode();
+        //the pull token is deliberately left out of the log entry, like the API token
+        var responseString = await SendLoggedAsync(ackPath,
+            $"transferId={transferId}, success={request?.Success}, lines={request?.Lines?.Count}, error={request?.Error}",
+            () => _httpClient.PostAsync(ackPath, requestContent));
 
-        var responseString = await httpResponse.Content.ReadAsStringAsync();
+        var response = JsonConvert.DeserializeObject<TransferAckResponse>(responseString ?? string.Empty);
+        await _logger.InformationAsync(
+            $"Dolibarr transfer acknowledged: transferId={response?.TransferId}, status={response?.Status}, " +
+            $"syncFlag={response?.SyncFlag}, alreadySynced={response?.AlreadySynced}, message={response?.Message}");
 
-        return JsonConvert.DeserializeObject<TransferAckResponse>(responseString ?? string.Empty);
+        return response;
     }
 
     //the live outbound push: called from EventConsumer on every paid order
@@ -208,6 +241,9 @@ public class DolibarrHttpClient
     public async Task<OrderCompletedResponse> NotifyOrderCompletedAsync(OrderCompletedRequest request)
     {
         var requestContent = new StringContent(JsonConvert.SerializeObject(request), Encoding.UTF8, MimeTypes.ApplicationJson);
+
+        await LogRequestAsync(DolibarrIntegrationDefaults.OrderCompletedPath, $"orderId={request.OrderId}, items=[{DescribeItems(request)}]");
+        var stopwatch = Stopwatch.StartNew();
 
         HttpResponseMessage httpResponse;
         try
@@ -238,7 +274,20 @@ public class DolibarrHttpClient
             throw apiException;
         }
 
-        return JsonConvert.DeserializeObject<OrderCompletedResponse>(responseString ?? string.Empty);
+        var response = JsonConvert.DeserializeObject<OrderCompletedResponse>(responseString ?? string.Empty);
+
+        await LogSuccessAsync(DolibarrIntegrationDefaults.OrderCompletedPath, httpResponse.StatusCode, stopwatch.Elapsed,
+            $"orderId={request.OrderId}, alreadyCompleted={response?.AlreadyCompleted}, " +
+            $"movements=[{string.Join(", ", response?.Items?.Select(item => $"productId={item.FkProduct} movementId={item.StockMovementId} stock={item.StockReel}") ?? [])}]");
+
+        if (response is null)
+        {
+            //a 2xx with an empty or "null" body still counts as delivered, but Dolibarr's confirmation of what it did is missing
+            await _logger.WarningAsync(
+                $"Dolibarr API response has no usable body: endpoint={DolibarrIntegrationDefaults.OrderCompletedPath}, orderId={request.OrderId}");
+        }
+
+        return response;
     }
 
     /// <summary>
@@ -257,6 +306,10 @@ public class DolibarrHttpClient
     public async Task<OrderReversalResponse> NotifyOrderReversalAsync(OrderReversalRequest request)
     {
         var requestContent = new StringContent(JsonConvert.SerializeObject(request), Encoding.UTF8, MimeTypes.ApplicationJson);
+
+        await LogRequestAsync(DolibarrIntegrationDefaults.OrderReversalPath,
+            $"orderId={request.OrderId}, reversalId={request.ReversalId}, items=[{DescribeItems(request)}]");
+        var stopwatch = Stopwatch.StartNew();
 
         HttpResponseMessage httpResponse;
         try
@@ -282,7 +335,19 @@ public class DolibarrHttpClient
             throw apiException;
         }
 
-        return JsonConvert.DeserializeObject<OrderReversalResponse>(responseString ?? string.Empty);
+        var response = JsonConvert.DeserializeObject<OrderReversalResponse>(responseString ?? string.Empty);
+
+        await LogSuccessAsync(DolibarrIntegrationDefaults.OrderReversalPath, httpResponse.StatusCode, stopwatch.Elapsed,
+            $"orderId={request.OrderId}, reversalId={request.ReversalId}, alreadyReversed={response?.AlreadyReversed}, " +
+            $"movements=[{string.Join(", ", response?.Items?.Select(item => $"productId={item.FkProduct} movementId={item.StockMovementId} stock={item.StockInWebshopWarehouse}") ?? [])}]");
+
+        if (response is null)
+        {
+            await _logger.WarningAsync(
+                $"Dolibarr API response has no usable body: endpoint={DolibarrIntegrationDefaults.OrderReversalPath}, orderId={request.OrderId}, reversalId={request.ReversalId}");
+        }
+
+        return response;
     }
 
     #endregion
@@ -290,15 +355,96 @@ public class DolibarrHttpClient
     #region Utilities
 
     /// <summary>
+    /// Describe the Dolibarr host the client talks to, for log entries, see <see cref="DescribeBaseUrl"/>
+    /// </summary>
+    private string DescribeTarget()
+    {
+        return _httpClient.BaseAddress is null ? "n/a" : DescribeBaseUrl(_httpClient.BaseAddress.AbsoluteUri);
+    }
+
+    private static string DescribeStatus(HttpStatusCode? statusCode)
+    {
+        return statusCode.HasValue ? $"{(int)statusCode.Value} ({statusCode.Value})" : "n/a";
+    }
+
+    private static string DescribeItems(OrderCompletedRequest request)
+    {
+        return string.Join(", ", request.Items.Select(item => string.IsNullOrEmpty(item.Attribute)
+            ? $"productId={item.ProductId} qty={item.Quantity}"
+            : $"productId={item.ProductId} qty={item.Quantity} {item.Attribute}={item.AttributeValue}"));
+    }
+
+    private static string DescribeItems(OrderReversalRequest request)
+    {
+        return string.Join(", ", request.Items.Select(item => $"productId={item.ProductId} qty={item.Quantity}"));
+    }
+
+    /// <summary>
+    /// Log that a call to the Dolibarr API is about to be sent. Never logs the API token: it is only ever
+    /// held in a request header, which this never touches
+    /// </summary>
+    private async Task LogRequestAsync(string endpoint, string details)
+    {
+        await _logger.InformationAsync(
+            $"Dolibarr API call started: endpoint={endpoint}, target={DescribeTarget()}" + (details is null ? string.Empty : $", {details}"));
+    }
+
+    /// <summary>
+    /// Log that a call to the Dolibarr API succeeded, with the status, how long it took and what Dolibarr answered
+    /// </summary>
+    private async Task LogSuccessAsync(string endpoint, HttpStatusCode statusCode, TimeSpan elapsed, string details)
+    {
+        await _logger.InformationAsync(
+            $"Dolibarr API call succeeded: endpoint={endpoint}, target={DescribeTarget()}, status={DescribeStatus(statusCode)}, " +
+            $"elapsedMs={(long)elapsed.TotalMilliseconds}, {details}");
+    }
+
+    /// <summary>
+    /// Send a call of the inbound pull flow, logging the request and its outcome, and return the response
+    /// body. A non-success status is logged and then thrown exactly as <see cref="HttpResponseMessage.EnsureSuccessStatusCode"/> does
+    /// </summary>
+    private async Task<string> SendLoggedAsync(string endpoint, string details, Func<Task<HttpResponseMessage>> send)
+    {
+        await LogRequestAsync(endpoint, details);
+        var stopwatch = Stopwatch.StartNew();
+
+        HttpResponseMessage httpResponse;
+        try
+        {
+            httpResponse = await send();
+        }
+        catch (Exception exception) when (exception is OperationCanceledException or HttpRequestException)
+        {
+            await _logger.ErrorAsync(
+                $"Dolibarr API call failed ({(exception is OperationCanceledException ? DolibarrApiFailureReason.Timeout : DolibarrApiFailureReason.ConnectionFailure)}): " +
+                $"endpoint={endpoint}, target={DescribeTarget()}, {details}, status=n/a", exception);
+            throw;
+        }
+
+        if (!httpResponse.IsSuccessStatusCode)
+        {
+            await _logger.ErrorAsync(
+                $"Dolibarr API call failed ({DolibarrApiFailureReason.RequestFailed}): endpoint={endpoint}, target={DescribeTarget()}, " +
+                $"{details}, status={DescribeStatus(httpResponse.StatusCode)}");
+            httpResponse.EnsureSuccessStatusCode();
+        }
+
+        await _logger.InformationAsync(
+            $"Dolibarr API call succeeded: endpoint={endpoint}, target={DescribeTarget()}, status={DescribeStatus(httpResponse.StatusCode)}, " +
+            $"elapsedMs={(long)stopwatch.Elapsed.TotalMilliseconds}");
+
+        return await httpResponse.Content.ReadAsStringAsync();
+    }
+
+    /// <summary>
     /// Log a failed status call - just the endpoint and the outcome, since the call carries no request
     /// body. Never logs the API token: it is only ever held in a request header, which this never touches
     /// </summary>
     private async Task LogStatusFailureAsync(DolibarrApiFailureReason reason, HttpStatusCode? statusCode, Exception exception)
     {
-        var status = statusCode.HasValue ? $"{(int)statusCode.Value} ({statusCode.Value})" : "n/a";
-
         await _logger.ErrorAsync(
-            $"Dolibarr API call failed ({reason}): endpoint={DolibarrIntegrationDefaults.StatusPath}, status={status}",
+            $"Dolibarr API call failed ({reason}): endpoint={DolibarrIntegrationDefaults.StatusPath}, target={DescribeTarget()}, " +
+            $"status={DescribeStatus(statusCode)}",
             exception);
     }
 
@@ -310,12 +456,9 @@ public class DolibarrHttpClient
     private async Task LogFailureAsync(DolibarrApiFailureReason reason, OrderCompletedRequest request,
         HttpStatusCode? statusCode, Exception exception)
     {
-        var items = string.Join(", ", request.Items.Select(item => $"productId={item.ProductId} qty={item.Quantity}"));
-        var status = statusCode.HasValue ? $"{(int)statusCode.Value} ({statusCode.Value})" : "n/a";
-
         await _logger.ErrorAsync(
-            $"Dolibarr API call failed ({reason}): endpoint={DolibarrIntegrationDefaults.OrderCompletedPath}, " +
-            $"orderId={request.OrderId}, items=[{items}], status={status}",
+            $"Dolibarr API call failed ({reason}): endpoint={DolibarrIntegrationDefaults.OrderCompletedPath}, target={DescribeTarget()}, " +
+            $"orderId={request.OrderId}, items=[{DescribeItems(request)}], status={DescribeStatus(statusCode)}",
             exception);
     }
 
@@ -326,12 +469,9 @@ public class DolibarrHttpClient
     private async Task LogFailureAsync(DolibarrApiFailureReason reason, OrderReversalRequest request,
         HttpStatusCode? statusCode, Exception exception)
     {
-        var items = string.Join(", ", request.Items.Select(item => $"productId={item.ProductId} qty={item.Quantity}"));
-        var status = statusCode.HasValue ? $"{(int)statusCode.Value} ({statusCode.Value})" : "n/a";
-
         await _logger.ErrorAsync(
-            $"Dolibarr API call failed ({reason}): endpoint={DolibarrIntegrationDefaults.OrderReversalPath}, " +
-            $"orderId={request.OrderId}, reversalId={request.ReversalId}, items=[{items}], status={status}",
+            $"Dolibarr API call failed ({reason}): endpoint={DolibarrIntegrationDefaults.OrderReversalPath}, target={DescribeTarget()}, " +
+            $"orderId={request.OrderId}, reversalId={request.ReversalId}, items=[{DescribeItems(request)}], status={DescribeStatus(statusCode)}",
             exception);
     }
 

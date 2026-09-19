@@ -185,7 +185,13 @@ public class DolibarrIntegrationController : BasePluginController
     public async Task<IActionResult> Configure(ConfigurationModel model)
     {
         if (!ModelState.IsValid)
+        {
+            await _logger.WarningAsync(
+                $"Dolibarr settings not saved: validation failed ({ModelState.ErrorCount} error(s): " +
+                $"{string.Join("; ", ModelState.Where(entry => entry.Value.Errors.Count > 0).Select(entry => entry.Key))})");
+
             return await Configure();
+        }
 
         var storeId = await _storeContext.GetActiveStoreScopeConfigurationAsync();
         var dolibarrIntegrationSettings = await _settingService.LoadSettingAsync<DolibarrIntegrationSettings>(storeId);
@@ -204,6 +210,11 @@ public class DolibarrIntegrationController : BasePluginController
 
         await _settingService.ClearCacheAsync();
 
+        //the token is only reported as set or not, never its value
+        await _logger.InformationAsync(
+            $"Dolibarr settings saved: storeId={storeId}, enabled={model.Enabled}, target={DolibarrHttpClient.DescribeBaseUrl(model.Url)}, " +
+            $"tokenSet={!string.IsNullOrEmpty(model.Token)}, warehouseId={model.WarehouseId}, sizeAttributeName={model.SizeAttributeName}");
+
         _notificationService.SuccessNotification(await _localizationService.GetResourceAsync("Admin.Plugins.Saved"));
 
         return await Configure();
@@ -213,6 +224,8 @@ public class DolibarrIntegrationController : BasePluginController
     [CheckPermission(StandardPermission.Configuration.MANAGE_PLUGINS)]
     public async Task<IActionResult> RequeueFailedPushes(int orderId)
     {
+        await _logger.InformationAsync($"Dolibarr requeue of failed rows requested from the admin for order {orderId}");
+
         var requeuedCount = await _pendingPushService.RequeueFailedPushesByOrderIdAsync(orderId);
 
         if (requeuedCount > 0)
@@ -243,6 +256,8 @@ public class DolibarrIntegrationController : BasePluginController
     {
         if (!DolibarrHttpClient.IsValidBaseUrl(url, out _))
         {
+            await _logger.WarningAsync("Dolibarr test connection not started: the URL is not a valid http(s) base URL");
+
             return Json(new
             {
                 success = false,
@@ -258,9 +273,15 @@ public class DolibarrIntegrationController : BasePluginController
 
         try
         {
+            await _logger.InformationAsync($"Dolibarr test connection started: target={DolibarrHttpClient.DescribeBaseUrl(url)}");
+
             var dolibarrHttpClient = new DolibarrHttpClient(
                 _httpClientFactory.CreateClient(DolibarrIntegrationDefaults.TestConnectionHttpClientName), testSettings, _logger);
             var status = await dolibarrHttpClient.GetStatusAsync();
+
+            await _logger.InformationAsync(
+                $"Dolibarr test connection succeeded: target={DolibarrHttpClient.DescribeBaseUrl(url)}, " +
+                $"dolibarrVersion={status?.DolibarrVersion}, moduleVersion={status?.ModuleVersion}");
 
             return Json(new
             {
@@ -274,6 +295,10 @@ public class DolibarrIntegrationController : BasePluginController
         }
         catch (DolibarrApiException exception)
         {
+            //the transport already logged the failure with its endpoint and status
+            await _logger.WarningAsync(
+                $"Dolibarr test connection failed: target={DolibarrHttpClient.DescribeBaseUrl(url)}, reason={exception.Reason}");
+
             return Json(new
             {
                 success = false,

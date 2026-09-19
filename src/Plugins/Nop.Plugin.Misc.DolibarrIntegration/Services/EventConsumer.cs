@@ -2,6 +2,7 @@ using Nop.Core.Domain.Orders;
 using Nop.Plugin.Misc.DolibarrIntegration.Domain;
 using Nop.Services.Catalog;
 using Nop.Services.Events;
+using Nop.Services.Logging;
 using Nop.Services.Orders;
 
 namespace Nop.Plugin.Misc.DolibarrIntegration.Services;
@@ -14,6 +15,7 @@ public class EventConsumer : IConsumer<OrderPaidEvent>
     #region Fields
 
     protected readonly DolibarrIntegrationSettings _dolibarrIntegrationSettings;
+    protected readonly ILogger _logger;
     protected readonly IOrderService _orderService;
     protected readonly PendingPushService _pendingPushService;
     protected readonly IProductAttributeParser _productAttributeParser;
@@ -24,12 +26,14 @@ public class EventConsumer : IConsumer<OrderPaidEvent>
     #region Ctor
 
     public EventConsumer(DolibarrIntegrationSettings dolibarrIntegrationSettings,
+        ILogger logger,
         IOrderService orderService,
         PendingPushService pendingPushService,
         IProductAttributeParser productAttributeParser,
         IProductAttributeService productAttributeService)
     {
         _dolibarrIntegrationSettings = dolibarrIntegrationSettings;
+        _logger = logger;
         _orderService = orderService;
         _pendingPushService = pendingPushService;
         _productAttributeParser = productAttributeParser;
@@ -47,22 +51,45 @@ public class EventConsumer : IConsumer<OrderPaidEvent>
     /// <returns>A task that represents the asynchronous operation</returns>
     public async Task HandleEventAsync(OrderPaidEvent eventMessage)
     {
+        var orderId = eventMessage.Order.Id;
+
         if (!DolibarrHttpClient.IsConfigured(_dolibarrIntegrationSettings))
+        {
+            await _logger.InformationAsync(
+                $"Dolibarr order paid: order {orderId} not queued, integration is not configured (enabled={_dolibarrIntegrationSettings.Enabled})");
+
             return;
+        }
 
-        var orderItems = await _orderService.GetOrderItemsAsync(eventMessage.Order.Id);
+        try
+        {
+            var orderItems = await _orderService.GetOrderItemsAsync(orderId);
 
-        var pendingPushes = new List<PendingPush>();
-        foreach (var orderItem in orderItems)
-            pendingPushes.Add(await MapOrderItemAsync(orderItem));
+            await _logger.InformationAsync($"Dolibarr order paid: order {orderId} received, {orderItems.Count} order item(s)");
 
-        //an order with nothing sellable queues nothing
-        if (pendingPushes.Count == 0)
-            return;
+            var pendingPushes = new List<PendingPush>();
+            foreach (var orderItem in orderItems)
+                pendingPushes.Add(await MapOrderItemAsync(orderItem));
 
-        //queue the sale and return - delivery to Dolibarr is the drain task's job, not this consumer's;
-        //no outbound call is made here, so an ERP outage or a slow response can never affect checkout
-        await _pendingPushService.InsertPendingPushesAsync(pendingPushes);
+            //an order with nothing sellable queues nothing
+            if (pendingPushes.Count == 0)
+            {
+                await _logger.InformationAsync($"Dolibarr order paid: order {orderId} has nothing to queue");
+
+                return;
+            }
+
+            //queue the sale and return - delivery to Dolibarr is the drain task's job, not this consumer's;
+            //no outbound call is made here, so an ERP outage or a slow response can never affect checkout
+            await _pendingPushService.InsertPendingPushesAsync(pendingPushes);
+        }
+        catch (Exception exception)
+        {
+            //the event publisher logs a consumer's exception without the order it was handling
+            await _logger.ErrorAsync($"Dolibarr order paid: order {orderId} could not be queued", exception);
+
+            throw;
+        }
     }
 
     #endregion

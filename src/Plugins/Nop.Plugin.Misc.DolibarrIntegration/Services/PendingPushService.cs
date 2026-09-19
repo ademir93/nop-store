@@ -1,6 +1,7 @@
 using LinqToDB;
 using Nop.Data;
 using Nop.Plugin.Misc.DolibarrIntegration.Domain;
+using Nop.Services.Logging;
 
 namespace Nop.Plugin.Misc.DolibarrIntegration.Services;
 
@@ -12,6 +13,7 @@ public class PendingPushService
     #region Fields
 
     protected readonly DolibarrIntegrationSettings _dolibarrIntegrationSettings;
+    protected readonly ILogger _logger;
     protected readonly IRepository<PendingPush> _repository;
 
     #endregion
@@ -19,15 +21,45 @@ public class PendingPushService
     #region Ctor
 
     public PendingPushService(DolibarrIntegrationSettings dolibarrIntegrationSettings,
+        ILogger logger,
         IRepository<PendingPush> repository)
     {
         _dolibarrIntegrationSettings = dolibarrIntegrationSettings;
+        _logger = logger;
         _repository = repository;
     }
 
     #endregion
 
     #region Utilities
+
+    /// <summary>
+    /// Describe rows for a log entry: the order, the product, the quantity and, when queued that way, the
+    /// reversal id and the size attribute
+    /// </summary>
+    /// <param name="pendingPushes">Pending push rows</param>
+    /// <param name="includeAttempt">Whether to include each row's attempt count and next attempt</param>
+    private static string DescribeRows(IEnumerable<PendingPush> pendingPushes, bool includeAttempt = false)
+    {
+        return string.Join("; ", pendingPushes.Select(pendingPush =>
+        {
+            //a row that is not persisted yet has no id to show
+            var description = (pendingPush.Id > 0 ? $"id={pendingPush.Id} " : string.Empty) +
+                $"type={pendingPush.MovementType} orderId={pendingPush.OrderId} " +
+                $"orderItemId={pendingPush.OrderItemId} productId={pendingPush.ProductId} qty={pendingPush.Quantity}";
+
+            if (!string.IsNullOrEmpty(pendingPush.ReversalId))
+                description += $" reversalId={pendingPush.ReversalId}";
+
+            if (!string.IsNullOrEmpty(pendingPush.Attribute))
+                description += $" {pendingPush.Attribute}={pendingPush.AttributeValue}";
+
+            if (includeAttempt)
+                description += $" attempt={pendingPush.AttemptCount} nextAttemptOnUtc={pendingPush.NextAttemptOnUtc:O}";
+
+            return description;
+        }));
+    }
 
     /// <summary>
     /// Stamp an attempt (count and timestamp) on every row and apply the outcome-specific change
@@ -82,6 +114,9 @@ public class PendingPushService
     public async Task InsertPendingPushesAsync(IList<PendingPush> pendingPushes)
     {
         await _repository.InsertAsync(pendingPushes, publishEvent: false);
+
+        await _logger.InformationAsync(
+            $"Dolibarr queue: inserted {pendingPushes.Count} pending row(s): [{DescribeRows(pendingPushes)}]");
     }
 
     /// <summary>
@@ -168,9 +203,15 @@ public class PendingPushService
             .Set(pendingPush => pendingPush.ClaimedOnUtc, now)
             .UpdateAsync();
 
-        return await _repository.Table
+        var claimed = await _repository.Table
             .Where(pendingPush => pendingPush.ClaimToken == claimToken)
             .ToListAsync();
+
+        await _logger.InformationAsync(
+            $"Dolibarr queue: claimed {claimed.Count} row(s) of {orderIds.Count} order(s) for delivery " +
+            $"(batchSize={batchSize}, claimToken={claimToken}): [{DescribeRows(claimed)}]");
+
+        return claimed;
     }
 
     /// <summary>
@@ -188,6 +229,9 @@ public class PendingPushService
             pendingPush.ClaimToken = null;
             pendingPush.ClaimedOnUtc = null;
         });
+
+        await _logger.InformationAsync(
+            $"Dolibarr queue: marked {pendingPushes.Count} row(s) as sent: [{DescribeRows(pendingPushes, includeAttempt: true)}]");
     }
 
     /// <summary>
@@ -220,6 +264,23 @@ public class PendingPushService
                 pendingPush.NextAttemptOnUtc = ComputeNextAttemptOnUtc(pendingPush.AttemptCount, pendingPush.LastAttemptOnUtc.Value);
             }
         });
+
+        var parked = pendingPushes.Where(pendingPush => pendingPush.State == PendingPushState.Failed).ToList();
+        var retrying = pendingPushes.Where(pendingPush => pendingPush.State != PendingPushState.Failed).ToList();
+
+        if (retrying.Count > 0)
+        {
+            await _logger.WarningAsync(
+                $"Dolibarr queue: delivery failed, {retrying.Count} row(s) will be retried after backoff (maxAttempts={maxAttempts}): " +
+                $"[{DescribeRows(retrying, includeAttempt: true)}], error={error}");
+        }
+
+        if (parked.Count > 0)
+        {
+            await _logger.ErrorAsync(
+                $"Dolibarr queue: delivery failed, {parked.Count} row(s) parked as failed after reaching maxAttempts={maxAttempts}, " +
+                $"no automatic retry: [{DescribeRows(parked, includeAttempt: true)}], error={error}");
+        }
     }
 
     /// <summary>
@@ -281,7 +342,11 @@ public class PendingPushService
             .Where(pendingPush => pendingPush.OrderId == orderId && pendingPush.StateId == (int)PendingPushState.Failed), null);
 
         if (failedPushes.Count == 0)
+        {
+            await _logger.InformationAsync($"Dolibarr queue: requeue requested for order {orderId}, but it has no rows parked as failed");
+
             return 0;
+        }
 
         foreach (var pendingPush in failedPushes)
         {
@@ -293,6 +358,9 @@ public class PendingPushService
         }
 
         await _repository.UpdateAsync(failedPushes, publishEvent: false);
+
+        await _logger.InformationAsync(
+            $"Dolibarr queue: requeued {failedPushes.Count} failed row(s) of order {orderId} as pending: [{DescribeRows(failedPushes)}]");
 
         return failedPushes.Count;
     }

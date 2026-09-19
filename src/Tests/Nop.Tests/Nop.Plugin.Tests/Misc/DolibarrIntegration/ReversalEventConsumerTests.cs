@@ -1,6 +1,8 @@
 using FluentAssertions;
 using FluentMigrator.Runner;
+using Moq;
 using Nop.Core.Domain.Catalog;
+using Nop.Core.Domain.Customers;
 using Nop.Core.Domain.Orders;
 using Nop.Core.Domain.Payments;
 using Nop.Core.Events;
@@ -9,6 +11,7 @@ using Nop.Plugin.Misc.DolibarrIntegration;
 using Nop.Plugin.Misc.DolibarrIntegration.Domain;
 using Nop.Plugin.Misc.DolibarrIntegration.Services;
 using Nop.Services.Catalog;
+using Nop.Services.Logging;
 using Nop.Services.Orders;
 using Nop.Tests.Nop.Services.Tests;
 using NUnit.Framework;
@@ -36,12 +39,12 @@ public class ReversalEventConsumerTests : ServiceTest
 
         _orderService = GetService<IOrderService>();
         _returnRequestService = GetService<IReturnRequestService>();
-        _pendingPushService = new PendingPushService(ConfiguredSettings, GetService<IRepository<PendingPush>>());
+        _pendingPushService = new PendingPushService(ConfiguredSettings, new Mock<ILogger>().Object, GetService<IRepository<PendingPush>>());
     }
 
-    private ReversalEventConsumer CreateConsumer(DolibarrIntegrationSettings settings = null)
+    private ReversalEventConsumer CreateConsumer(DolibarrIntegrationSettings settings = null, Mock<ILogger> logger = null)
     {
-        return new ReversalEventConsumer(settings ?? ConfiguredSettings, _orderService, _pendingPushService);
+        return new ReversalEventConsumer(settings ?? ConfiguredSettings, (logger ?? new Mock<ILogger>()).Object, _orderService, _pendingPushService);
     }
 
     private async Task<(Order Order, OrderItem Item)> InsertPaidOrderWithOneItemAsync(int quantity = 2)
@@ -183,6 +186,43 @@ public class ReversalEventConsumerTests : ServiceTest
         await consumer.HandleEventAsync(new OrderRefundedEvent(order, order.OrderTotal - 1m));
 
         (await _pendingPushService.HasReversalAsync(order.Id, $"REFUND-{order.Id}")).Should().BeFalse();
+    }
+
+    [Test]
+    public async Task ItLogsWhyAPartialRefundWasIgnored()
+    {
+        var (order, _) = await InsertPaidOrderWithOneItemAsync();
+        order.RefundedAmount = order.OrderTotal - 1m;
+        var logger = new Mock<ILogger>();
+        var consumer = CreateConsumer(logger: logger);
+
+        await consumer.HandleEventAsync(new OrderRefundedEvent(order, order.OrderTotal - 1m));
+
+        logger.Verify(l => l.InformationAsync(
+            It.Is<string>(message => message.Contains($"order {order.Id} partial refund ignored")),
+            It.IsAny<Exception>(),
+            It.IsAny<Customer>()), Times.Once);
+    }
+
+    [Test]
+    public async Task ItLogsAQueuedFullRefundReversalAndARepeatOfIt()
+    {
+        var (order, _) = await InsertPaidOrderWithOneItemAsync();
+        order.RefundedAmount = order.OrderTotal;
+        var logger = new Mock<ILogger>();
+        var consumer = CreateConsumer(logger: logger);
+
+        await consumer.HandleEventAsync(new OrderRefundedEvent(order, order.OrderTotal));
+        await consumer.HandleEventAsync(new OrderRefundedEvent(order, decimal.Zero));
+
+        logger.Verify(l => l.InformationAsync(
+            It.Is<string>(message => message.Contains($"REFUND-{order.Id}") && message.Contains("queuing 1 line(s)")),
+            It.IsAny<Exception>(),
+            It.IsAny<Customer>()), Times.Once);
+        logger.Verify(l => l.InformationAsync(
+            It.Is<string>(message => message.Contains($"already has reversal REFUND-{order.Id} queued")),
+            It.IsAny<Exception>(),
+            It.IsAny<Customer>()), Times.Once);
     }
 
     [Test]
