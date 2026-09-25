@@ -2,7 +2,7 @@
   "Group": "Misc",
   "FriendlyName": "Dolibarr integration",
   "SystemName": "Misc.DolibarrIntegration",
-  "Version": "4.90.2",
+  "Version": "4.90.3",
   "SupportedVersions": [ "4.90" ],
   "Author": "Demir Agovic",
   "DisplayOrder": 1,
