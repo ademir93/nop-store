@@ -118,9 +118,24 @@ public class DolibarrIntegrationPlugin : BasePlugin, IMiscPlugin
     {
         await AddLocaleResourcesAsync();
 
+        //before 4.90.3 the product sync was a stub and its task was registered disabled; it now pulls transfers
+        var syncEnabled = false;
+        if (Version.TryParse(currentVersion, out var current) && current < new Version(4, 90, 3))
+        {
+            var scheduleTask = await _scheduleTaskService.GetTaskByTypeAsync(DolibarrIntegrationDefaults.SyncProductsTask.Type);
+            if (scheduleTask is { Enabled: false })
+            {
+                scheduleTask.Enabled = true;
+                scheduleTask.LastEnabledUtc = DateTime.UtcNow;
+                await _scheduleTaskService.UpdateTaskAsync(scheduleTask);
+                syncEnabled = true;
+            }
+        }
+
         await base.UpdateAsync(currentVersion, targetVersion);
 
-        await _logger.InformationAsync($"Dolibarr plugin updated from {currentVersion} to {targetVersion}: locale resources refreshed");
+        await _logger.InformationAsync($"Dolibarr plugin updated from {currentVersion} to {targetVersion}: locale resources refreshed" +
+            (syncEnabled ? $", {DolibarrIntegrationDefaults.SyncProductsTask.Name} enabled" : string.Empty));
     }
 
     /// <summary>
