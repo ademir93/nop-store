@@ -1,8 +1,12 @@
+using System.Text;
 using System.Transactions;
+using Newtonsoft.Json;
 using Nop.Core.Caching;
 using Nop.Core.Domain.Catalog;
 using Nop.Core.Domain.Seo;
 using Nop.Core.Domain.Tax;
+using Nop.Data;
+using Nop.Plugin.Misc.DolibarrIntegration.Domain;
 using Nop.Plugin.Misc.DolibarrIntegration.Domain.Api.Transfers;
 using Nop.Services.Catalog;
 using Nop.Services.Logging;
@@ -12,23 +16,31 @@ using Nop.Services.Seo;
 namespace Nop.Plugin.Misc.DolibarrIntegration.Services;
 
 /// <summary>
-/// Represents a schedule task to synchronize products with Dolibarr
+/// Represents a schedule task that pulls the stock transfers waiting in Dolibarr into the webshop
 /// </summary>
 /// <remarks>
-/// Deferred: the inbound flow (Dolibarr pushing transfers, products and stock into nopCommerce) is not
-/// wired up. <see cref="ExecuteAsync"/> is intentionally a no-op and the task is registered disabled
-/// (see DolibarrIntegrationPlugin.InstallAsync). The methods below implement the pull side against the
-/// endpoints the Dolibarr module already provides, but nothing in this repository calls them yet.
+/// Dolibarr never calls nopCommerce. This task asks it for the pending transfers, finds or creates each
+/// product (one product per Dolibarr parent, one attribute combination per variant), adds the transferred
+/// quantity to its stock, then acknowledges the transfer. On a successful acknowledgement Dolibarr moves
+/// its own stock into the webshop warehouse and links its product to the nopCommerce product id.
+///
+/// A transfer is applied all or nothing: if one line fails, nothing is added and the failure is
+/// acknowledged, so Dolibarr offers the transfer again on the next run. Every applied line is recorded
+/// (<see cref="AppliedTransferLine"/>) in the same transaction as its stock, so a transfer pulled again
+/// because its acknowledgement was lost only sends the acknowledgement again and never adds the stock twice.
+/// New products are created unpublished, for an administrator to review and publish.
 /// </remarks>
 public class SyncProductsTask : IScheduleTask
 {
     #region Fields
 
+    private readonly DolibarrHttpClient _dolibarrHttpClient;
     private readonly DolibarrIntegrationSettings _dolibarrIntegrationSettings;
     private readonly ILogger _logger;
     private readonly IProductAttributeParser _productAttributeParser;
     private readonly IProductAttributeService _productAttributeService;
     private readonly IProductService _productService;
+    private readonly IRepository<AppliedTransferLine> _appliedTransferLineRepository;
     private readonly IStaticCacheManager _staticCacheManager;
     private readonly IUrlRecordService _urlRecordService;
     private readonly TaxSettings _taxSettings;
@@ -37,20 +49,24 @@ public class SyncProductsTask : IScheduleTask
 
     #region Ctor
 
-    public SyncProductsTask(DolibarrIntegrationSettings dolibarrIntegrationSettings,
+    public SyncProductsTask(DolibarrHttpClient dolibarrHttpClient,
+        DolibarrIntegrationSettings dolibarrIntegrationSettings,
         ILogger logger,
         IProductAttributeParser productAttributeParser,
         IProductAttributeService productAttributeService,
         IProductService productService,
+        IRepository<AppliedTransferLine> appliedTransferLineRepository,
         IStaticCacheManager staticCacheManager,
         IUrlRecordService urlRecordService,
         TaxSettings taxSettings)
     {
+        _dolibarrHttpClient = dolibarrHttpClient;
         _dolibarrIntegrationSettings = dolibarrIntegrationSettings;
         _logger = logger;
         _productAttributeParser = productAttributeParser;
         _productAttributeService = productAttributeService;
         _productService = productService;
+        _appliedTransferLineRepository = appliedTransferLineRepository;
         _staticCacheManager = staticCacheManager;
         _urlRecordService = urlRecordService;
         _taxSettings = taxSettings;
@@ -61,15 +77,37 @@ public class SyncProductsTask : IScheduleTask
     #region Utilities
 
     /// <summary>
-    /// Map a Dolibarr transfer line to a new nopCommerce product
+    /// Trim a name and bring it to Unicode normalization form C, so a "č" typed as one character equals
+    /// one typed as "c" followed by a combining caron
+    /// </summary>
+    /// <param name="name">Name</param>
+    /// <returns>Normalized name, null when empty</returns>
+    protected static string NormalizeName(string name)
+    {
+        return string.IsNullOrWhiteSpace(name) ? null : name.Trim().Normalize(NormalizationForm.FormC);
+    }
+
+    /// <summary>
+    /// Compare a stored name with one sent by Dolibarr: normalized and case-insensitive
+    /// </summary>
+    /// <param name="stored">Name stored in nopCommerce</param>
+    /// <param name="sent">Name sent by Dolibarr</param>
+    /// <returns>True when both name the same thing</returns>
+    protected static bool SameName(string stored, string sent)
+    {
+        return string.Equals(NormalizeName(stored), NormalizeName(sent), StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Map a Dolibarr transfer line to a new, unpublished nopCommerce product
     /// </summary>
     /// <param name="item">Transfer line</param>
+    /// <param name="sku">Product SKU, the Dolibarr ref of the parent product for a variant</param>
     /// <returns>Product</returns>
-    protected Product MapProduct(TransferLine item)
+    protected Product MapProduct(TransferLine item, string sku)
     {
         //variants are grouped under their Dolibarr parent product
         var name = item.IsVariant && item.Parent != null ? item.Parent.Label : item.Label;
-        var sku = item.IsVariant && item.Parent != null ? item.Parent.Ref : item.Ref;
         var hasAttributes = item.Attributes?.Any() == true;
 
         return new Product
@@ -86,19 +124,22 @@ public class SyncProductsTask : IScheduleTask
             TaxCategoryId = _taxSettings.DefaultTaxCategoryId,
             ManageInventoryMethod = hasAttributes ? ManageInventoryMethod.ManageStockByAttributes : ManageInventoryMethod.ManageStock,
             StockQuantity = 0,
+            WarehouseId = _dolibarrIntegrationSettings.WarehouseId,
+            UseMultipleWarehouses = false,
             NotifyAdminForQuantityBelow = 1,
             OrderMinimumQuantity = 1,
             OrderMaximumQuantity = 10000,
             IsShipEnabled = true,
             AllowCustomerReviews = true,
-            Published = true,
+            //an administrator reviews the name, price and pictures before the product goes live
+            Published = false,
             CreatedOnUtc = DateTime.UtcNow,
             UpdatedOnUtc = DateTime.UtcNow
         };
     }
 
     /// <summary>
-    /// Get a product attribute by name (case-insensitive) or create it
+    /// Get a product attribute by name or create it
     /// </summary>
     /// <param name="name">Attribute name</param>
     /// <returns>A task that represents the asynchronous operation. The task result contains the product attribute</returns>
@@ -106,11 +147,11 @@ public class SyncProductsTask : IScheduleTask
     {
         //compare in memory, the database Contains filter is collation dependent
         var attributes = await _productAttributeService.GetAllProductAttributesAsync();
-        var attribute = attributes.FirstOrDefault(pa => string.Equals(pa.Name?.Trim(), name, StringComparison.OrdinalIgnoreCase));
+        var attribute = attributes.FirstOrDefault(pa => SameName(pa.Name, name));
         if (attribute != null)
             return attribute;
 
-        attribute = new ProductAttribute { Name = name };
+        attribute = new ProductAttribute { Name = NormalizeName(name) };
         await _productAttributeService.InsertProductAttributeAsync(attribute);
 
         return attribute;
@@ -143,7 +184,7 @@ public class SyncProductsTask : IScheduleTask
     }
 
     /// <summary>
-    /// Get an attribute value by name (case-insensitive) or create it
+    /// Get an attribute value by name or create it
     /// </summary>
     /// <param name="mapping">Product attribute mapping</param>
     /// <param name="name">Value name</param>
@@ -151,7 +192,7 @@ public class SyncProductsTask : IScheduleTask
     protected async Task<ProductAttributeValue> GetOrCreateProductAttributeValueAsync(ProductAttributeMapping mapping, string name)
     {
         var values = await _productAttributeService.GetProductAttributeValuesAsync(mapping.Id);
-        var value = values.FirstOrDefault(pav => string.Equals(pav.Name?.Trim(), name, StringComparison.OrdinalIgnoreCase));
+        var value = values.FirstOrDefault(pav => SameName(pav.Name, name));
         if (value != null)
             return value;
 
@@ -159,7 +200,7 @@ public class SyncProductsTask : IScheduleTask
         {
             ProductAttributeMappingId = mapping.Id,
             AttributeValueType = AttributeValueType.Simple,
-            Name = name,
+            Name = NormalizeName(name),
             Quantity = 1,
             DisplayOrder = values.Count
         };
@@ -183,40 +224,90 @@ public class SyncProductsTask : IScheduleTask
     }
 
     /// <summary>
-    /// Create a product (with its attribute combination) from a transfer line
+    /// Find the webshop product of a transfer line, or create it
     /// </summary>
     /// <param name="item">Transfer line</param>
-    /// <returns>A task that represents the asynchronous operation. The task result contains the product and the combination (null when the line has no attributes)</returns>
-    protected async Task<(Product product, ProductAttributeCombination combination)> CreateProductAsync(TransferLine item)
+    /// <returns>A task that represents the asynchronous operation. The task result contains the product</returns>
+    /// <remarks>
+    /// The product id Dolibarr remembers from an earlier acknowledgement wins, unless that product was
+    /// deleted since. Otherwise the product is found by SKU, the Dolibarr ref of the parent product, so every
+    /// variant of one Dolibarr product lands on the same webshop product
+    /// </remarks>
+    protected async Task<Product> GetOrCreateProductAsync(TransferLine item)
     {
-        var mappedProduct = MapProduct(item);
-        var hasAttributes = item.Attributes?.Any() == true;
-
-        //other variants of the same Dolibarr parent may already have created the product
-        var product = hasAttributes && !string.IsNullOrEmpty(mappedProduct.Sku)
-            ? await _productService.GetProductBySkuAsync(mappedProduct.Sku)
-            : null;
-
-        if (product == null)
+        if (item.NopProductId is > 0)
         {
-            product = mappedProduct;
-            await _productService.InsertProductAsync(product);
-
-            var seName = await _urlRecordService.ValidateSeNameAsync(product, null, product.Name, true);
-            await _urlRecordService.SaveSlugAsync(product, seName, 0);
+            var known = await _productService.GetProductByIdAsync(item.NopProductId.Value);
+            if (known is { Deleted: false })
+                return known;
         }
 
+        var sku = NormalizeName(item.IsVariant && item.Parent != null ? item.Parent.Ref : item.Ref)
+            ?? throw new InvalidOperationException($"Transfer line {item.LineId} has no product ref");
+
+        var product = await _productService.GetProductBySkuAsync(sku);
+        if (product != null)
+            return product;
+
+        product = MapProduct(item, sku);
+        await _productService.InsertProductAsync(product);
+
+        var seName = await _urlRecordService.ValidateSeNameAsync(product, null, product.Name, true);
+        await _urlRecordService.SaveSlugAsync(product, seName, 0);
+
+        return product;
+    }
+
+    /// <summary>
+    /// Check what can be checked of a transfer line without touching the database, so a transfer with a
+    /// malformed line is refused before anything is written
+    /// </summary>
+    /// <param name="item">Transfer line</param>
+    /// <exception cref="InvalidOperationException">The line cannot be applied</exception>
+    protected static void ValidateLine(TransferLine item)
+    {
+        //nopCommerce counts stock in whole units
+        if (item.Qty <= 0 || item.Qty != decimal.Truncate(item.Qty) || item.Qty > int.MaxValue)
+            throw new InvalidOperationException($"Transfer line {item.LineId} has a quantity of {item.Qty}, a positive whole number is required");
+
+        if (NormalizeName(item.IsVariant && item.Parent != null ? item.Parent.Ref : item.Ref) == null)
+            throw new InvalidOperationException($"Transfer line {item.LineId} has no product ref");
+
+        foreach (var lineAttribute in item.Attributes ?? new List<TransferLineAttribute>())
+        {
+            if (NormalizeName(string.IsNullOrWhiteSpace(lineAttribute.AttributeLabel) ? lineAttribute.AttributeRef : lineAttribute.AttributeLabel) == null
+                || NormalizeName(string.IsNullOrWhiteSpace(lineAttribute.ValueLabel) ? lineAttribute.ValueRef : lineAttribute.ValueLabel) == null)
+                throw new InvalidOperationException($"Transfer line {item.LineId} has an attribute without a name or value");
+        }
+    }
+
+    /// <summary>
+    /// Add the stock of one transfer line to the webshop, creating the product, attribute and combination
+    /// it needs, and record the line as applied
+    /// </summary>
+    /// <param name="transfer">Transfer</param>
+    /// <param name="item">Transfer line</param>
+    /// <returns>A task that represents the asynchronous operation. The task result contains the applied line</returns>
+    protected async Task<AppliedTransferLine> ApplyLineAsync(Transfer transfer, TransferLine item)
+    {
+        var quantity = (int)item.Qty;
+
+        var product = await GetOrCreateProductAsync(item);
+        var message = $"Dolibarr transfer {transfer.Ref}, line {item.LineId}";
         ProductAttributeCombination combination = null;
 
-        if (hasAttributes)
+        if (item.Attributes?.Any() == true)
         {
-            //build attributes XML, e.g. Size = S
+            if (product.ManageInventoryMethod != ManageInventoryMethod.ManageStockByAttributes)
+                throw new InvalidOperationException($"Transfer line {item.LineId} has attributes, but product {product.Id} ({product.Sku}) does not manage its stock by attributes");
+
+            //build attributes XML, e.g. Veličina = M
             var attributesXml = string.Empty;
             foreach (var lineAttribute in item.Attributes)
             {
-                var attributeName = (string.IsNullOrWhiteSpace(lineAttribute.AttributeLabel) ? lineAttribute.AttributeRef : lineAttribute.AttributeLabel)?.Trim();
-                var valueName = (string.IsNullOrWhiteSpace(lineAttribute.ValueLabel) ? lineAttribute.ValueRef : lineAttribute.ValueLabel)?.Trim();
-                if (string.IsNullOrEmpty(attributeName) || string.IsNullOrEmpty(valueName))
+                var attributeName = NormalizeName(string.IsNullOrWhiteSpace(lineAttribute.AttributeLabel) ? lineAttribute.AttributeRef : lineAttribute.AttributeLabel);
+                var valueName = NormalizeName(string.IsNullOrWhiteSpace(lineAttribute.ValueLabel) ? lineAttribute.ValueRef : lineAttribute.ValueLabel);
+                if (attributeName == null || valueName == null)
                     throw new InvalidOperationException($"Transfer line {item.LineId} has an attribute without a name or value");
 
                 var attribute = await GetOrCreateProductAttributeAsync(attributeName);
@@ -235,97 +326,148 @@ public class SyncProductsTask : IScheduleTask
                     AttributesXml = attributesXml,
                     Sku = item.Ref,
                     Gtin = item.Barcode,
-                    StockQuantity = item.Qty,
+                    StockQuantity = 0,
                     NotifyAdminForQuantityBelow = 1
                 };
                 await _productAttributeService.InsertProductAttributeCombinationAsync(combination);
-
-                await _productService.AddStockQuantityHistoryEntryAsync(product, item.Qty, combination.StockQuantity,
-                    _dolibarrIntegrationSettings.WarehouseId, $"Dolibarr transfer line {item.LineId}", combination.Id);
             }
-            else
-            {
-                //the transfer moves additional stock into the webshop
-                combination.StockQuantity += item.Qty;
-                await _productAttributeService.UpdateProductAttributeCombinationAsync(combination);
 
-                await _productService.AddStockQuantityHistoryEntryAsync(product, item.Qty, combination.StockQuantity,
-                    _dolibarrIntegrationSettings.WarehouseId, $"Dolibarr transfer line {item.LineId}", combination.Id);
-            }
+            combination.StockQuantity += quantity;
+            await _productAttributeService.UpdateProductAttributeCombinationAsync(combination);
+
+            await _productService.AddStockQuantityHistoryEntryAsync(product, quantity, combination.StockQuantity,
+                product.WarehouseId, message, combination.Id);
         }
         else
         {
-            product.StockQuantity = item.Qty;
+            if (product.ManageInventoryMethod != ManageInventoryMethod.ManageStock)
+                throw new InvalidOperationException($"Transfer line {item.LineId} has no attributes, but product {product.Id} ({product.Sku}) does not manage its stock as a whole");
 
-            await _productService.AddStockQuantityHistoryEntryAsync(product, item.Qty, product.StockQuantity,
-                _dolibarrIntegrationSettings.WarehouseId, $"Dolibarr transfer line {item.LineId}");
+            product.StockQuantity += quantity;
+
+            await _productService.AddStockQuantityHistoryEntryAsync(product, quantity, product.StockQuantity,
+                product.WarehouseId, message);
         }
 
-        //everything passed, assign the product to the configured warehouse
-        product.WarehouseId = _dolibarrIntegrationSettings.WarehouseId;
-        product.UseMultipleWarehouses = false;
         product.UpdatedOnUtc = DateTime.UtcNow;
         await _productService.UpdateProductAsync(product);
 
-        return (product, combination);
+        var applied = new AppliedTransferLine
+        {
+            DolibarrLineId = item.LineId,
+            DolibarrTransferId = transfer.TransferId,
+            ProductId = product.Id,
+            CombinationId = combination?.Id,
+            Quantity = quantity,
+            AppliedOnUtc = DateTime.UtcNow
+        };
+        await _appliedTransferLineRepository.InsertAsync(applied, false);
+
+        return applied;
     }
 
     /// <summary>
-    /// Update the stock of an existing product (or its attribute combination) from a transfer line
+    /// Apply every line of a transfer in one transaction, then acknowledge it
     /// </summary>
-    /// <param name="item">Transfer line with a nopCommerce product id</param>
-    /// <returns>A task that represents the asynchronous operation. The task result contains the product and the combination (null when the line has no attributes)</returns>
-    protected async Task<(Product product, ProductAttributeCombination combination)> UpdateProductAsync(TransferLine item)
+    /// <param name="transfer">Transfer</param>
+    /// <returns>A task that represents the asynchronous operation. The task result is true when the stock is in the webshop and Dolibarr confirmed it</returns>
+    protected async Task<bool> PullTransferAsync(Transfer transfer)
     {
-        var product = await _productService.GetProductByIdAsync(item.NopProductId!.Value);
-        if (product == null || product.Deleted)
-            throw new InvalidOperationException($"Product {item.NopProductId} of transfer line {item.LineId} was not found");
+        var lines = transfer.Lines ?? new List<TransferLine>();
+        var transferDescription = $"transferId={transfer.TransferId}, ref={transfer.Ref}, lines={lines.Count}";
 
-        if (item.Attributes?.Any() != true)
+        //nothing is logged while the scope is open: a log entry written inside it would be rolled back
+        //together with a failed transfer, taking away the very trail needed to diagnose it
+        var results = new List<(TransferLine Line, AppliedTransferLine Applied, bool AlreadyApplied)>();
+        TransferLine failedLine = null;
+        Exception failure = null;
+        try
         {
-            product.StockQuantity += item.Qty;
-            product.UpdatedOnUtc = DateTime.UtcNow;
-            await _productService.UpdateProductAsync(product);
+            foreach (var line in lines)
+            {
+                failedLine = line;
+                ValidateLine(line);
+            }
 
-            await _productService.AddStockQuantityHistoryEntryAsync(product, item.Qty, product.StockQuantity,
-                product.WarehouseId, $"Dolibarr transfer line {item.LineId}");
+            using var transaction = new TransactionScope(TransactionScopeAsyncFlowOption.Enabled);
 
-            return (product, null);
+            var lineIds = lines.Select(line => line.LineId).ToList();
+            var alreadyApplied = (await _appliedTransferLineRepository.Table
+                    .Where(applied => lineIds.Contains(applied.DolibarrLineId))
+                    .ToListAsync())
+                .ToDictionary(applied => applied.DolibarrLineId);
+
+            foreach (var line in lines)
+            {
+                failedLine = line;
+                results.Add(alreadyApplied.TryGetValue(line.LineId, out var applied)
+                    ? (line, applied, true)
+                    : (line, await ApplyLineAsync(transfer, line), false));
+            }
+
+            failedLine = null;
+            transaction.Complete();
+        }
+        catch (Exception exception)
+        {
+            //the transaction is rolled back, drop cache entries populated inside it
+            await ClearCatalogCacheAsync();
+            failure = exception;
         }
 
-        //find attributes XML, e.g. Size = S; nothing is created on update
-        var attributes = await _productAttributeService.GetAllProductAttributesAsync();
-        var mappings = await _productAttributeService.GetProductAttributeMappingsByProductIdAsync(product.Id);
-        var attributesXml = string.Empty;
-        foreach (var lineAttribute in item.Attributes)
+        TransferAckRequest request;
+        if (failure == null)
         {
-            var attributeName = (string.IsNullOrWhiteSpace(lineAttribute.AttributeLabel) ? lineAttribute.AttributeRef : lineAttribute.AttributeLabel)?.Trim();
-            var valueName = (string.IsNullOrWhiteSpace(lineAttribute.ValueLabel) ? lineAttribute.ValueRef : lineAttribute.ValueLabel)?.Trim();
+            foreach (var (line, applied, wasApplied) in results)
+            {
+                await _logger.InformationAsync(
+                    $"Dolibarr transfer line {(wasApplied ? "was already in the webshop, stock not added again" : "applied")}: {transferDescription}, " +
+                    $"lineId={line.LineId}, ref={line.Ref}, qty={line.Qty}, productId={applied.ProductId}, combinationId={applied.CombinationId}");
+            }
 
-            var attribute = attributes.FirstOrDefault(pa => string.Equals(pa.Name?.Trim(), attributeName, StringComparison.OrdinalIgnoreCase))
-                ?? throw new InvalidOperationException($"Product attribute '{attributeName}' of transfer line {item.LineId} was not found");
+            request = new TransferAckRequest
+            {
+                PullToken = transfer.PullToken,
+                Success = true,
+                Lines = results.Select(result => new TransferAckRequestLine
+                {
+                    LineId = result.Line.LineId,
+                    Success = true,
+                    NopProductId = result.Applied.ProductId,
+                    NopCombinationId = result.Applied.CombinationId
+                }).ToList()
+            };
+        }
+        else
+        {
+            var error = failedLine != null ? $"Line {failedLine.LineId} ({failedLine.Ref}): {failure.Message}" : failure.Message;
+            await _logger.ErrorAsync($"Dolibarr transfer failed, nothing was added to the webshop: {transferDescription}, error={error}", failure);
 
-            var mapping = mappings.FirstOrDefault(pam => pam.ProductAttributeId == attribute.Id)
-                ?? throw new InvalidOperationException($"Product {product.Id} has no attribute '{attributeName}' (transfer line {item.LineId})");
-
-            var values = await _productAttributeService.GetProductAttributeValuesAsync(mapping.Id);
-            var value = values.FirstOrDefault(pav => string.Equals(pav.Name?.Trim(), valueName, StringComparison.OrdinalIgnoreCase))
-                ?? throw new InvalidOperationException($"Product {product.Id} has no value '{valueName}' for attribute '{attributeName}' (transfer line {item.LineId})");
-
-            attributesXml = _productAttributeParser.AddProductAttribute(attributesXml, mapping, value.Id.ToString());
+            request = new TransferAckRequest
+            {
+                PullToken = transfer.PullToken,
+                Success = false,
+                Error = error,
+                Lines = failedLine == null
+                    ? new List<TransferAckRequestLine>()
+                    : [new TransferAckRequestLine { LineId = failedLine.LineId, Success = false, Error = failure.Message }]
+            };
         }
 
-        var combination = await _productAttributeParser.FindProductAttributeCombinationAsync(product, attributesXml, ignoreNonCombinableAttributes: false)
-            ?? throw new InvalidOperationException($"Product {product.Id} has no attribute combination for transfer line {item.LineId}");
+        try
+        {
+            await _dolibarrHttpClient.AckTransferAsync(transfer.TransferId, request);
+        }
+        catch (Exception exception) when (exception is HttpRequestException or OperationCanceledException or JsonException)
+        {
+            //the client already logged the call; the applied lines are recorded, so the next run only acknowledges again
+            await _logger.WarningAsync(
+                $"Dolibarr transfer acknowledgement failed, it is sent again on the next run: {transferDescription}, success={request.Success}", exception);
 
-        //the transfer moves additional stock into the webshop
-        combination.StockQuantity += item.Qty;
-        await _productAttributeService.UpdateProductAttributeCombinationAsync(combination);
+            return false;
+        }
 
-        await _productService.AddStockQuantityHistoryEntryAsync(product, item.Qty, combination.StockQuantity,
-            product.WarehouseId, $"Dolibarr transfer line {item.LineId}", combination.Id);
-
-        return (product, combination);
+        return failure == null;
     }
 
     #endregion
@@ -336,69 +478,52 @@ public class SyncProductsTask : IScheduleTask
     /// Executes a task
     /// </summary>
     /// <returns>A task that represents the asynchronous operation</returns>
-    /// <remarks>
-    /// Deliberately a no-op: the inbound pull flow is deferred (see the type-level remarks) and this
-    /// task is registered disabled, so nopCommerce never calls this method on its own. Kept as the
-    /// entry point the pull flow will use once it is implemented.
-    /// </remarks>
     public async Task ExecuteAsync()
     {
-        //without this line an enabled task looks like it ran and found nothing to do
-        await _logger.InformationAsync("Dolibarr product sync skipped: the inbound pull flow (Dolibarr to nopCommerce) is not implemented, nothing was pulled");
-    }
-
-    /// <summary>
-    /// Synchronize a single transfer line product with nopCommerce
-    /// </summary>
-    /// <param name="item">Transfer line to synchronize</param>
-    /// <returns>A task that represents the asynchronous operation. The task result contains the product and the combination (null when the line has no attributes)</returns>
-    /// <remarks>
-    /// Deferred: part of the unwired inbound pull flow (see the type-level remarks). Not called by
-    /// <see cref="ExecuteAsync"/> or anything else in this repository yet.
-    /// </remarks>
-    public async Task<(Product product, ProductAttributeCombination combination)> SyncProductAsync(TransferLine item)
-    {
-        ArgumentNullException.ThrowIfNull(item);
-
-        var isUpdate = item.NopProductId.HasValue;
-
-        var lineDescription = $"transferLineId={item.LineId}, ref={item.Ref}, qty={item.Qty}, " +
-            $"attributes={item.Attributes?.Count ?? 0}, nopProductId={item.NopProductId}";
-
-        if (!isUpdate && _dolibarrIntegrationSettings.WarehouseId == 0)
+        if (!DolibarrHttpClient.IsConfigured(_dolibarrIntegrationSettings))
         {
-            await _logger.ErrorAsync($"Dolibarr product sync failed: the integration warehouse is not configured, {lineDescription}");
+            await _logger.InformationAsync(
+                $"Dolibarr product sync skipped: integration is not configured (enabled={_dolibarrIntegrationSettings.Enabled}, " +
+                $"urlValid={DolibarrHttpClient.IsValidBaseUrl(_dolibarrIntegrationSettings.Url, out _)})");
 
-            throw new InvalidOperationException("Dolibarr integration warehouse is not configured");
+            return;
         }
 
-        await _logger.InformationAsync($"Dolibarr product sync started ({(isUpdate ? "update" : "create")}): {lineDescription}");
+        if (_dolibarrIntegrationSettings.WarehouseId == 0)
+        {
+            await _logger.ErrorAsync("Dolibarr product sync skipped: the integration warehouse is not configured");
 
-        //create or update runs atomically. Nothing is logged while the scope is open: a log entry written
-        //inside it would be rolled back together with a failed sync, taking away the very trail needed to
-        //diagnose it
-        (Product product, ProductAttributeCombination combination) result;
+            return;
+        }
+
+        TransfersPendingResponse pending;
         try
         {
-            using (var transaction = new TransactionScope(TransactionScopeAsyncFlowOption.Enabled))
-            {
-                result = isUpdate ? await UpdateProductAsync(item) : await CreateProductAsync(item);
-                transaction.Complete();
-            }
+            pending = await _dolibarrHttpClient.GetPendingTransfersAsync();
         }
-        catch (Exception exception)
+        catch (Exception exception) when (exception is HttpRequestException or OperationCanceledException or JsonException)
         {
-            //the transaction is rolled back, drop cache entries populated inside it
-            await ClearCatalogCacheAsync();
-            await _logger.ErrorAsync($"Dolibarr product sync failed and was rolled back: {lineDescription}", exception);
-            throw;
+            await _logger.ErrorAsync("Dolibarr product sync failed: the pending transfers could not be read", exception);
+
+            return;
         }
 
-        await _logger.InformationAsync(
-            $"Dolibarr product sync succeeded ({(isUpdate ? "update" : "create")}): {lineDescription}, productId={result.product.Id}, " +
-            $"combinationId={result.combination?.Id}, stockQuantity={result.combination?.StockQuantity ?? result.product.StockQuantity}");
+        var transfers = pending?.Transfers ?? new List<Transfer>();
+        if (transfers.Count == 0)
+        {
+            await _logger.InformationAsync("Dolibarr product sync idle: no transfer is waiting");
 
-        return result;
+            return;
+        }
+
+        var succeeded = 0;
+        foreach (var transfer in transfers)
+        {
+            if (await PullTransferAsync(transfer))
+                succeeded++;
+        }
+
+        await _logger.InformationAsync($"Dolibarr product sync finished: transfers={transfers.Count}, succeeded={succeeded}, failed={transfers.Count - succeeded}");
     }
 
     #endregion

@@ -73,12 +73,9 @@ public class DolibarrIntegrationPlugin : BasePlugin, IMiscPlugin
 
         if (await _scheduleTaskService.GetTaskByTypeAsync(DolibarrIntegrationDefaults.SyncProductsTask.Type) is null)
         {
-            //the inbound pull flow (Dolibarr -> nopCommerce) is deferred and not wired up yet, see SyncProductsTask;
-            //register the task disabled, following the precedent of Nop.Plugin.Misc.Zettle for a sync
-            //task that must not run before it is ready
             await _scheduleTaskService.InsertTaskAsync(new()
             {
-                Enabled = false,
+                Enabled = true,
                 StopOnError = false,
                 LastEnabledUtc = DateTime.UtcNow,
                 Name = DolibarrIntegrationDefaults.SyncProductsTask.Name,
@@ -105,7 +102,7 @@ public class DolibarrIntegrationPlugin : BasePlugin, IMiscPlugin
         await base.InstallAsync();
 
         await _logger.InformationAsync(
-            $"Dolibarr plugin installed: settings saved with defaults, schedule tasks registered ({DolibarrIntegrationDefaults.SyncProductsTask.Name} disabled, " +
+            $"Dolibarr plugin installed: settings saved with defaults, schedule tasks registered ({DolibarrIntegrationDefaults.SyncProductsTask.Name} enabled every {DolibarrIntegrationDefaults.SyncProductsTask.Period}s, " +
             $"{DolibarrIntegrationDefaults.DrainPendingPushesTask.Name} enabled every {DolibarrIntegrationDefaults.DrainPendingPushesTask.Period}s), locale resources added");
     }
 

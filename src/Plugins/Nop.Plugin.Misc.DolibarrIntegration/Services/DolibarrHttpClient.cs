@@ -151,9 +151,7 @@ public class DolibarrHttpClient
         }
     }
 
-    //the three methods below belong to the inbound pull flow (Dolibarr -> nopCommerce, see SyncProductsTask):
-    //deferred and not called by anything in this repository yet. Kept because the Dolibarr module
-    //already implements these endpoints; remove this note once the pull flow is wired up.
+    //the three methods below belong to the inbound pull flow (Dolibarr -> nopCommerce, see SyncProductsTask)
 
     /// <summary>
     /// Get the list of pending stock transfers pushed in by Dolibarr

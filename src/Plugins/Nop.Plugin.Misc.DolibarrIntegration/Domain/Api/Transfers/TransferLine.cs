@@ -92,10 +92,10 @@ public class TransferLine
     public IList<TransferLineAttribute> Attributes { get; set; } = new List<TransferLineAttribute>();
 
     /// <summary>
-    /// Gets or sets the transferred quantity
+    /// Gets or sets the transferred quantity; Dolibarr sends it as a decimal, such as 50.0
     /// </summary>
     [JsonProperty("qty")]
-    public int Qty { get; set; }
+    public decimal Qty { get; set; }
 
     /// <summary>
     /// Gets or sets the batch number
@@ -107,13 +107,13 @@ public class TransferLine
     /// Gets or sets the resulting stock in the webshop warehouse
     /// </summary>
     [JsonProperty("stock_in_webshop_warehouse")]
-    public int StockInWebshopWarehouse { get; set; }
+    public decimal StockInWebshopWarehouse { get; set; }
 
     /// <summary>
     /// Gets or sets the resulting stock in the source warehouse
     /// </summary>
     [JsonProperty("stock_in_source_warehouse")]
-    public int StockInSourceWarehouse { get; set; }
+    public decimal StockInSourceWarehouse { get; set; }
 
     /// <summary>
     /// Gets or sets the mapped nopCommerce product id, when already known to Dolibarr
