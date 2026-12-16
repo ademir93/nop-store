@@ -1,0 +1,129 @@
+@model ConfigurationModel
+
+@{
+    Layout = "_ConfigurePlugin";
+}
+
+<form asp-controller="KlaviyoAdmin" asp-action="Configure" method="post">
+    <nop-cards>
+        <nop-card asp-name="klaviyo-connection" asp-icon="fas fa-plug" asp-title="@T("Plugins.Misc.Klaviyo.Connection")" asp-hide-block-attribute-name="klaviyo-connection" asp-hide="false" asp-advanced="false">
+            <div class="card-body">
+                <p>
+                    1. In Klaviyo, open <em>Settings &gt; API keys</em> and create a private key with full access to Accounts, Events, Lists, Profiles and Subscriptions.<br />
+                    2. Paste it below and save. The plugin reads the public key (site ID) from your account.<br />
+                    3. Choose the list for newsletter subscribers, then click <em>Sync customers</em> once.
+                </p>
+                <div class="form-group row">
+                    <div class="col-md-3">
+                        <nop-label asp-for="PrivateApiKey" />
+                    </div>
+                    <div class="col-md-9">
+                        <nop-editor asp-for="PrivateApiKey" />
+                        <span asp-validation-for="PrivateApiKey"></span>
+                    </div>
+                </div>
+                <div class="form-group row">
+                    <div class="col-md-3">
+                        <nop-label asp-for="PublicApiKey" />
+                    </div>
+                    <div class="col-md-9">
+                        <div class="form-text-row">
+                            @if (Model.IsConnected)
+                            {
+                                <span class="badge bg-success">@Model.PublicApiKey</span>
+                            }
+                            else
+                            {
+                                <span class="badge bg-secondary">@T("Plugins.Misc.Klaviyo.NotConnected")</span>
+                            }
+                        </div>
+                    </div>
+                </div>
+                <div class="form-group row">
+                    <div class="col-md-3">
+                        <nop-label asp-for="NewsletterListId" />
+                    </div>
+                    <div class="col-md-9">
+                        <nop-select asp-for="NewsletterListId" asp-items="Model.AvailableLists" />
+                    </div>
+                </div>
+                <div class="form-group row">
+                    <div class="col-md-3">
+                        <nop-label asp-for="UseOnsiteScript" />
+                    </div>
+                    <div class="col-md-9">
+                        <nop-editor asp-for="UseOnsiteScript" />
+                    </div>
+                </div>
+                <div class="form-group row">
+                    <div class="col-md-3">
+                        <nop-label asp-for="SendServerEvents" />
+                    </div>
+                    <div class="col-md-9">
+                        <nop-editor asp-for="SendServerEvents" />
+                    </div>
+                </div>
+                <div class="form-group row">
+                    <div class="col-md-3">
+                        <nop-label asp-for="SyncProfiles" />
+                    </div>
+                    <div class="col-md-9">
+                        <nop-editor asp-for="SyncProfiles" />
+                    </div>
+                </div>
+                <div class="form-group row">
+                    <div class="col-md-3">
+                        <nop-label asp-for="SyncNewsletter" />
+                    </div>
+                    <div class="col-md-9">
+                        <nop-editor asp-for="SyncNewsletter" />
+                    </div>
+                </div>
+                <div class="form-group row">
+                    <div class="col-md-3">
+                        <nop-label asp-for="DefaultPhoneCountryCode" />
+                    </div>
+                    <div class="col-md-9">
+                        <nop-editor asp-for="DefaultPhoneCountryCode" />
+                    </div>
+                </div>
+                <div class="form-group row">
+                    <div class="col-md-3">
+                        <nop-label asp-for="LogRequests" />
+                    </div>
+                    <div class="col-md-9">
+                        <nop-editor asp-for="LogRequests" />
+                    </div>
+                </div>
+                <div class="form-group row">
+                    <div class="col-md-9 offset-md-3">
+                        <button type="submit" name="save" class="btn btn-primary">@T("Admin.Common.Save")</button>
+                    </div>
+                </div>
+            </div>
+        </nop-card>
+
+        <nop-card asp-name="klaviyo-sync" asp-icon="fas fa-sync" asp-title="@T("Plugins.Misc.Klaviyo.Sync")" asp-hide-block-attribute-name="klaviyo-sync" asp-hide="false" asp-advanced="false">
+            <div class="card-body">
+                <p>
+                    Sends every active registered customer to Klaviyo as a profile, then every active newsletter subscriber to the selected list with their original subscription date.
+                    Existing subscribers don't get confirmation or welcome emails. Running it again is safe: profiles are matched by email.
+                </p>
+                <button type="submit" name="sync" class="btn bg-blue" @(Model.IsConnected ? string.Empty : "disabled")>
+                    @T("Plugins.Misc.Klaviyo.SyncCustomers")
+                </button>
+            </div>
+        </nop-card>
+
+        <nop-card asp-name="klaviyo-flows" asp-icon="fas fa-envelope" asp-title="@T("Plugins.Misc.Klaviyo.Flows")" asp-hide-block-attribute-name="klaviyo-flows" asp-hide="true" asp-advanced="false">
+            <div class="card-body">
+                <p><strong>Sign-up forms:</strong> with the onsite script enabled, any form you publish in Klaviyo (Sign-up forms) shows on the store. Set its targeting in Klaviyo; no code changes are needed.</p>
+                <p><strong>Abandoned cart:</strong> in Klaviyo, create a flow triggered by the <em>Started Checkout</em> metric with the flow filter <em>Placed Order zero times since starting this flow</em>.
+                    In the email, link the button to <code>{{ event.CheckoutURL }}</code> and loop over <code>event.Items</code> to show products (ProductName, ImageURL, ItemPrice, Quantity).
+                    The link restores the cart, also on another device.</p>
+                <p><strong>Events sent by the store:</strong> Viewed Product (browser, identified visitors), Added to Cart, Started Checkout, Placed Order, Ordered Product, Fulfilled Order (order complete), Canceled Order, Refunded Order (full refund).
+                    Events need an email: guests are tracked from the moment they enter their billing address.</p>
+            </div>
+        </nop-card>
+    </nop-cards>
+</form>

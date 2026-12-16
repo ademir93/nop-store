@@ -1,0 +1,11 @@
+{
+  "Group": "Misc",
+  "FriendlyName": "Klaviyo",
+  "SystemName": "Misc.Klaviyo",
+  "Version": "4.90.1",
+  "SupportedVersions": [ "4.90" ],
+  "Author": "Casaba Jeans",
+  "DisplayOrder": 1,
+  "FileName": "Nop.Plugin.Misc.Klaviyo.dll",
+  "Description": "Connects the store to Klaviyo: sign-up forms and onsite tracking, server-side order and checkout events for abandoned cart flows, newsletter subscriptions and customer profile sync."
+}
