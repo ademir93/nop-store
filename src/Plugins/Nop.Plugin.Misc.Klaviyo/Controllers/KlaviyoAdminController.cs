@@ -62,6 +62,7 @@ public class KlaviyoAdminController : BasePluginController
             SendServerEvents = _settings.SendServerEvents,
             SyncProfiles = _settings.SyncProfiles,
             SyncNewsletter = _settings.SyncNewsletter,
+            ExcludedCompanies = _settings.ExcludedCompanies,
             DefaultPhoneCountryCode = _settings.DefaultPhoneCountryCode,
             LogRequests = _settings.LogRequests,
             IsConnected = !string.IsNullOrEmpty(_settings.PrivateApiKey) && !string.IsNullOrEmpty(_settings.PublicApiKey)
@@ -131,6 +132,7 @@ public class KlaviyoAdminController : BasePluginController
         _settings.SendServerEvents = model.SendServerEvents;
         _settings.SyncProfiles = model.SyncProfiles;
         _settings.SyncNewsletter = model.SyncNewsletter;
+        _settings.ExcludedCompanies = model.ExcludedCompanies?.Trim();
         _settings.DefaultPhoneCountryCode = new string((model.DefaultPhoneCountryCode ?? string.Empty).Where(char.IsDigit).ToArray());
         _settings.LogRequests = model.LogRequests;
 
