@@ -6,6 +6,7 @@ using Newtonsoft.Json;
 using Nop.Core;
 using Nop.Core.Domain.Catalog;
 using Nop.Services.Customers;
+using Nop.Plugin.Misc.Klaviyo.Services;
 using Nop.Web.Framework.Components;
 using Nop.Web.Framework.Infrastructure;
 using Nop.Web.Framework.Mvc.Routing;
@@ -34,6 +35,7 @@ public class KlaviyoScriptViewComponent : NopViewComponent
     private readonly INopUrlHelper _nopUrlHelper;
     private readonly IWebHelper _webHelper;
     private readonly IWorkContext _workContext;
+    private readonly KlaviyoProfileService _profileService;
     private readonly KlaviyoSettings _settings;
 
     #endregion
@@ -44,12 +46,14 @@ public class KlaviyoScriptViewComponent : NopViewComponent
         INopUrlHelper nopUrlHelper,
         IWebHelper webHelper,
         IWorkContext workContext,
+        KlaviyoProfileService profileService,
         KlaviyoSettings settings)
     {
         _customerService = customerService;
         _nopUrlHelper = nopUrlHelper;
         _webHelper = webHelper;
         _workContext = workContext;
+        _profileService = profileService;
         _settings = settings;
     }
 
@@ -64,7 +68,7 @@ public class KlaviyoScriptViewComponent : NopViewComponent
         script.Append("<script type=\"text/javascript\">").Append(ObjectSnippet);
 
         var customer = await _workContext.GetCurrentCustomerAsync();
-        if (!string.IsNullOrWhiteSpace(customer.Email) && await _customerService.IsRegisteredAsync(customer))
+        if (!string.IsNullOrWhiteSpace(customer.Email) && await _customerService.IsRegisteredAsync(customer) && !await _profileService.IsExcludedAsync(customer))
         {
             var identity = new Dictionary<string, string>
             {

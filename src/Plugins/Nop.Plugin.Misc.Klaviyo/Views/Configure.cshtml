@@ -81,6 +81,14 @@
                 </div>
                 <div class="form-group row">
                     <div class="col-md-3">
+                        <nop-label asp-for="ExcludedCompanies" />
+                    </div>
+                    <div class="col-md-9">
+                        <nop-editor asp-for="ExcludedCompanies" />
+                    </div>
+                </div>
+                <div class="form-group row">
+                    <div class="col-md-3">
                         <nop-label asp-for="DefaultPhoneCountryCode" />
                     </div>
                     <div class="col-md-9">
@@ -106,7 +114,7 @@
         <nop-card asp-name="klaviyo-sync" asp-icon="fas fa-sync" asp-title="@T("Plugins.Misc.Klaviyo.Sync")" asp-hide-block-attribute-name="klaviyo-sync" asp-hide="false" asp-advanced="false">
             <div class="card-body">
                 <p>
-                    Sends every active registered customer to Klaviyo as a profile, then every active newsletter subscriber to the selected list with their original subscription date.
+                    Sends every active registered customer to Klaviyo as a profile (except customers of excluded companies, who are never sent to Klaviyo), then every active newsletter subscriber to the selected list with their original subscription date.
                     Existing subscribers don't get confirmation or welcome emails. Running it again is safe: profiles are matched by email.
                 </p>
                 <button type="submit" name="sync" class="btn bg-blue" @(Model.IsConnected ? string.Empty : "disabled")>

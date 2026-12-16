@@ -34,6 +34,9 @@ public record ConfigurationModel : BaseNopModel
     [NopResourceDisplayName("Plugins.Misc.Klaviyo.Fields.SyncNewsletter")]
     public bool SyncNewsletter { get; set; }
 
+    [NopResourceDisplayName("Plugins.Misc.Klaviyo.Fields.ExcludedCompanies")]
+    public string ExcludedCompanies { get; set; }
+
     [NopResourceDisplayName("Plugins.Misc.Klaviyo.Fields.DefaultPhoneCountryCode")]
     public string DefaultPhoneCountryCode { get; set; }
 

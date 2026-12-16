@@ -32,6 +32,21 @@ public class KlaviyoPayloadsTests
         return KlaviyoPayloads.NormalizePhone(phone, countryCode);
     }
 
+    [TestCase("google", "google", ExpectedResult = true)]
+    [TestCase(" Google ", "google", ExpectedResult = true)]
+    [TestCase("GOOGLE", "acme, google", ExpectedResult = true)]
+    [TestCase("Google LLC", "google", ExpectedResult = false)]
+    [TestCase("googleplex", "google", ExpectedResult = false)]
+    [TestCase("Casaba", "google", ExpectedResult = false)]
+    [TestCase(null, "google", ExpectedResult = false)]
+    [TestCase("", "google", ExpectedResult = false)]
+    [TestCase("google", null, ExpectedResult = false)]
+    [TestCase("google", " , ", ExpectedResult = false)]
+    public bool ItExcludesOnlyCompaniesOnTheList(string company, string excludedCompanies)
+    {
+        return KlaviyoPayloads.IsExcludedCompany(company, excludedCompanies);
+    }
+
     [Test]
     public void ItLeavesEmptyProfileFieldsOutSoTheyDontClearKlaviyoData()
     {

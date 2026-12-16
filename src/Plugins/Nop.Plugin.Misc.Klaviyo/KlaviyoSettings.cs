@@ -43,6 +43,11 @@ public class KlaviyoSettings : ISettings
     public bool SyncNewsletter { get; set; }
 
     /// <summary>
+    /// Gets or sets company names (comma-separated, case-insensitive) whose customers are never sent to Klaviyo (profiles, events, newsletter, browser identify)
+    /// </summary>
+    public string ExcludedCompanies { get; set; }
+
+    /// <summary>
     /// Gets or sets the country calling code (digits only, e.g. 381) used to turn local phone numbers into E.164
     /// </summary>
     public string DefaultPhoneCountryCode { get; set; }

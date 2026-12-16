@@ -243,6 +243,10 @@ public class KlaviyoEventService
 
     private async Task<KlaviyoProfile> GetOrderProfileAsync(Order order)
     {
+        //the order's billing address may have no company even when the customer account has an excluded one
+        if (await _profileService.IsExcludedAsync(await _customerService.GetCustomerByIdAsync(order.CustomerId)))
+            return null;
+
         var billingAddress = await _addressService.GetAddressByIdAsync(order.BillingAddressId);
         var profile = await _profileService.BuildProfileAsync(billingAddress, order.CustomerLanguageId);
         if (profile is not null)

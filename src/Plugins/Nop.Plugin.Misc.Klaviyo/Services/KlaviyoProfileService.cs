@@ -72,6 +72,45 @@ public class KlaviyoProfileService
         return (await _languageService.GetLanguageByIdAsync(languageId.Value))?.LanguageCulture;
     }
 
+    private bool IsExcluded(string company)
+    {
+        return KlaviyoPayloads.IsExcludedCompany(company, _settings.ExcludedCompanies);
+    }
+
+    /// <summary>
+    /// Checks whether an email belongs to a customer of an excluded company.
+    /// Newsletter subscriptions carry only an email, so the customer is looked up.
+    /// </summary>
+    private async Task<bool> IsExcludedEmailAsync(string email)
+    {
+        if (string.IsNullOrWhiteSpace(_settings.ExcludedCompanies))
+            return false;
+
+        var customer = await _customerService.GetCustomerByEmailAsync(email);
+
+        return customer is not null && IsExcluded(customer.Company);
+    }
+
+    /// <summary>
+    /// Gets the emails of all customers of excluded companies, for bulk sync
+    /// </summary>
+    private async Task<HashSet<string>> GetExcludedEmailsAsync()
+    {
+        var emails = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (string.IsNullOrWhiteSpace(_settings.ExcludedCompanies))
+            return emails;
+
+        foreach (var company in _settings.ExcludedCompanies.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            //the company filter is a "contains" search, so keep only exact matches
+            var customers = await _customerService.GetAllCustomersAsync(company: company);
+            foreach (var customer in customers.Where(customer => IsExcluded(customer.Company) && !string.IsNullOrWhiteSpace(customer.Email)))
+                emails.Add(customer.Email.Trim());
+        }
+
+        return emails;
+    }
+
     private static string Fingerprint(KlaviyoProfile profile)
     {
         return KlaviyoPayloads.Hash(string.Join('|', profile.Email, profile.Phone, profile.FirstName, profile.LastName,
@@ -86,10 +125,10 @@ public class KlaviyoProfileService
     /// Builds Klaviyo profile fields for a customer. Guests have no email on the customer record,
     /// so their billing address is used instead (filled in during checkout).
     /// </summary>
-    /// <returns>The profile, or null when no email is known</returns>
+    /// <returns>The profile, or null when no email is known or the customer's company is excluded</returns>
     public async Task<KlaviyoProfile> BuildProfileAsync(Customer customer)
     {
-        if (customer is null || customer.IsSystemAccount || customer.Deleted)
+        if (customer is null || customer.IsSystemAccount || customer.Deleted || await IsExcludedAsync(customer))
             return null;
 
         if (!string.IsNullOrWhiteSpace(customer.Email))
@@ -117,12 +156,30 @@ public class KlaviyoProfileService
     }
 
     /// <summary>
+    /// Checks whether a customer belongs to an excluded company, by their own Company field or their billing address
+    /// </summary>
+    public async Task<bool> IsExcludedAsync(Customer customer)
+    {
+        if (customer is null || string.IsNullOrWhiteSpace(_settings.ExcludedCompanies))
+            return false;
+
+        if (IsExcluded(customer.Company))
+            return true;
+
+        var billingAddress = customer.BillingAddressId is > 0
+            ? await _addressService.GetAddressByIdAsync(customer.BillingAddressId.Value)
+            : null;
+
+        return IsExcluded(billingAddress?.Company);
+    }
+
+    /// <summary>
     /// Builds Klaviyo profile fields from an address (e.g. an order's billing address)
     /// </summary>
-    /// <returns>The profile, or null when the address has no email</returns>
+    /// <returns>The profile, or null when the address has no email or its company is excluded</returns>
     public async Task<KlaviyoProfile> BuildProfileAsync(Address address, int? languageId)
     {
-        if (string.IsNullOrWhiteSpace(address?.Email))
+        if (string.IsNullOrWhiteSpace(address?.Email) || IsExcluded(address.Company))
             return null;
 
         return new KlaviyoProfile
@@ -173,6 +230,9 @@ public class KlaviyoProfileService
         if (!_settings.SyncNewsletter || string.IsNullOrEmpty(_settings.NewsletterListId) || string.IsNullOrWhiteSpace(subscription?.Email))
             return;
 
+        if (await IsExcludedEmailAsync(subscription.Email))
+            return;
+
         await _httpClient.PostAsync("profile-subscription-bulk-create-jobs",
             KlaviyoPayloads.Subscribe([(subscription.Email, null)], _settings.NewsletterListId, historicalImport: false));
     }
@@ -183,6 +243,10 @@ public class KlaviyoProfileService
     public async Task UnsubscribeAsync(NewsLetterSubscription subscription)
     {
         if (!_settings.SyncNewsletter || string.IsNullOrEmpty(_settings.NewsletterListId) || string.IsNullOrWhiteSpace(subscription?.Email))
+            return;
+
+        //an unsubscribe can create a suppressed profile in Klaviyo, so excluded customers are left out here too
+        if (await IsExcludedEmailAsync(subscription.Email))
             return;
 
         await _httpClient.PostAsync("profile-subscription-bulk-delete-jobs",
@@ -229,6 +293,7 @@ public class KlaviyoProfileService
             return (profiles, 0, null);
 
         var subscribers = 0;
+        var excludedEmails = await GetExcludedEmailsAsync();
         for (var pageIndex = 0; ; pageIndex++)
         {
             var subscriptions = await _newsLetterSubscriptionService.GetAllNewsLetterSubscriptionsAsync(isActive: true,
@@ -237,7 +302,7 @@ public class KlaviyoProfileService
             //Klaviyo requires historical consent times to be in the past
             var now = DateTime.UtcNow;
             var batch = subscriptions
-                .Where(subscription => !string.IsNullOrWhiteSpace(subscription.Email))
+                .Where(subscription => !string.IsNullOrWhiteSpace(subscription.Email) && !excludedEmails.Contains(subscription.Email.Trim()))
                 .Select(subscription => (subscription.Email, (DateTime?)(subscription.CreatedOnUtc < now ? subscription.CreatedOnUtc : now.AddMinutes(-1))))
                 .ToList();
 
