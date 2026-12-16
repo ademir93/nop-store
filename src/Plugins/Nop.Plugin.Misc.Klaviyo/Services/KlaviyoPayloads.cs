@@ -224,6 +224,21 @@ public static partial class KlaviyoPayloads
     }
 
     /// <summary>
+    /// Checks whether a company is on the exclusion list. Matches whole names, ignoring case and surrounding spaces.
+    /// </summary>
+    /// <param name="company">Customer's company</param>
+    /// <param name="excludedCompanies">Comma-separated company names</param>
+    public static bool IsExcludedCompany(string company, string excludedCompanies)
+    {
+        if (string.IsNullOrWhiteSpace(company) || string.IsNullOrWhiteSpace(excludedCompanies))
+            return false;
+
+        return excludedCompanies
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Any(excluded => excluded.Equals(company.Trim(), StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>
     /// Gets a short stable hash of a string; used to detect changed profiles and carts
     /// </summary>
     public static string Hash(string value)

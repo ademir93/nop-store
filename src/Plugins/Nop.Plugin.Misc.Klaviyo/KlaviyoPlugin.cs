@@ -65,6 +65,7 @@ public class KlaviyoPlugin : BasePlugin, IMiscPlugin, IWidgetPlugin
             SendServerEvents = true,
             SyncProfiles = true,
             SyncNewsletter = true,
+            ExcludedCompanies = "google",
             DefaultPhoneCountryCode = "381",
             CartLinkSecret = Convert.ToHexString(RandomNumberGenerator.GetBytes(32))
         });
@@ -100,6 +101,8 @@ public class KlaviyoPlugin : BasePlugin, IMiscPlugin, IWidgetPlugin
             ["Plugins.Misc.Klaviyo.Fields.SyncProfiles.Hint"] = "Creates or updates the Klaviyo profile when a customer registers or changes their details.",
             ["Plugins.Misc.Klaviyo.Fields.SyncNewsletter"] = "Sync newsletter subscriptions",
             ["Plugins.Misc.Klaviyo.Fields.SyncNewsletter.Hint"] = "Subscribes and unsubscribes emails in the selected Klaviyo list when they change in the store.",
+            ["Plugins.Misc.Klaviyo.Fields.ExcludedCompanies"] = "Excluded companies",
+            ["Plugins.Misc.Klaviyo.Fields.ExcludedCompanies.Hint"] = "Customers whose Company field matches one of these names (comma-separated, case-insensitive) are left out of Klaviyo entirely: no profile sync, no cart or order events, no newsletter subscription and no browser identification. The billing address company counts too.",
             ["Plugins.Misc.Klaviyo.Fields.DefaultPhoneCountryCode"] = "Default phone country code",
             ["Plugins.Misc.Klaviyo.Fields.DefaultPhoneCountryCode.Hint"] = "Calling code, digits only (381 for Serbia), used to convert local numbers like 064... to international format. Numbers that can't be converted are not sent.",
             ["Plugins.Misc.Klaviyo.Fields.LogRequests"] = "Log requests",
