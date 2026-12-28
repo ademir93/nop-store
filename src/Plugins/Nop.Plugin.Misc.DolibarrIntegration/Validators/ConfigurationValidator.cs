@@ -30,6 +30,12 @@ public class ConfigurationValidator : BaseNopValidator<ConfigurationModel>
             .NotEmpty()
             .WithMessageAwait(localizationService.GetResourceAsync("Plugins.Misc.DolibarrIntegration.Configuration.Fields.SizeAttributeName.Required"))
             .When(model => model.Enabled);
+
+        //the key is all that protects the reports, so a short one is refused; empty turns the reports off
+        RuleFor(model => model.ReportsKey)
+            .MinimumLength(DolibarrIntegrationDefaults.ReportsKeyMinLength)
+            .WithMessageAwait(localizationService.GetResourceAsync("Plugins.Misc.DolibarrIntegration.Configuration.Fields.ReportsKey.TooShort"))
+            .When(model => !string.IsNullOrWhiteSpace(model.ReportsKey));
     }
 
     #endregion

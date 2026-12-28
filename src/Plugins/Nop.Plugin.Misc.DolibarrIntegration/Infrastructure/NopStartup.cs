@@ -22,6 +22,7 @@ public class NopStartup : INopStartup
         services.AddHttpClient<DolibarrHttpClient>().WithProxy();
         services.AddHttpClient(DolibarrIntegrationDefaults.TestConnectionHttpClientName).WithProxy();
         services.AddScoped<PendingPushService>();
+        services.AddScoped<ShopReportService>();
     }
 
     /// <summary>

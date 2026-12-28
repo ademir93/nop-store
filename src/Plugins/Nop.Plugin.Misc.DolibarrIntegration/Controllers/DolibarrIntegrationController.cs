@@ -162,7 +162,8 @@ public class DolibarrIntegrationController : BasePluginController
             Url = dolibarrIntegrationSettings.Url,
             Token = dolibarrIntegrationSettings.Token,
             WarehouseId = dolibarrIntegrationSettings.WarehouseId,
-            SizeAttributeName = dolibarrIntegrationSettings.SizeAttributeName
+            SizeAttributeName = dolibarrIntegrationSettings.SizeAttributeName,
+            ReportsKey = dolibarrIntegrationSettings.ReportsKey
         };
 
         if (storeId > 0)
@@ -201,19 +202,23 @@ public class DolibarrIntegrationController : BasePluginController
         dolibarrIntegrationSettings.Token = model.Token;
         dolibarrIntegrationSettings.WarehouseId = model.WarehouseId;
         dolibarrIntegrationSettings.SizeAttributeName = model.SizeAttributeName;
+        dolibarrIntegrationSettings.ReportsKey = model.ReportsKey?.Trim();
 
         await _settingService.SaveSettingOverridablePerStoreAsync(dolibarrIntegrationSettings, settings => settings.Enabled, model.Enabled_OverrideForStore, storeId, false);
         await _settingService.SaveSettingOverridablePerStoreAsync(dolibarrIntegrationSettings, settings => settings.Url, model.Url_OverrideForStore, storeId, false);
         await _settingService.SaveSettingOverridablePerStoreAsync(dolibarrIntegrationSettings, settings => settings.Token, model.Token_OverrideForStore, storeId, false);
         await _settingService.SaveSettingOverridablePerStoreAsync(dolibarrIntegrationSettings, settings => settings.WarehouseId, model.WarehouseId_OverrideForStore, storeId, false);
         await _settingService.SaveSettingOverridablePerStoreAsync(dolibarrIntegrationSettings, settings => settings.SizeAttributeName, model.SizeAttributeName_OverrideForStore, storeId, false);
+        //one key for the whole shop: the reports cover every store
+        await _settingService.SaveSettingAsync(dolibarrIntegrationSettings, settings => settings.ReportsKey, 0, false);
 
         await _settingService.ClearCacheAsync();
 
         //the token is only reported as set or not, never its value
         await _logger.InformationAsync(
             $"Dolibarr settings saved: storeId={storeId}, enabled={model.Enabled}, target={DolibarrHttpClient.DescribeBaseUrl(model.Url)}, " +
-            $"tokenSet={!string.IsNullOrEmpty(model.Token)}, warehouseId={model.WarehouseId}, sizeAttributeName={model.SizeAttributeName}");
+            $"tokenSet={!string.IsNullOrEmpty(model.Token)}, warehouseId={model.WarehouseId}, sizeAttributeName={model.SizeAttributeName}, " +
+            $"reportsKeySet={!string.IsNullOrEmpty(model.ReportsKey)}");
 
         _notificationService.SuccessNotification(await _localizationService.GetResourceAsync("Admin.Plugins.Saved"));
 

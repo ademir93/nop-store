@@ -33,6 +33,11 @@ public class DolibarrIntegrationSettings : ISettings
     public string SizeAttributeName { get; set; }
 
     /// <summary>
+    /// Gets or sets the key Dolibarr sends to read the reports of this shop. Empty turns the reports off
+    /// </summary>
+    public string ReportsKey { get; set; }
+
+    /// <summary>
     /// Gets or sets the maximum number of orders drained to Dolibarr per scheduled run
     /// </summary>
     public int DrainBatchSize { get; set; }
