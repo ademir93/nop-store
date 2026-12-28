@@ -105,4 +105,19 @@ public class DolibarrIntegrationDefaults
     /// Gets a relative path of the order reversal (cancellation/refund/return) endpoint
     /// </summary>
     public static string OrderReversalPath => "api/index.php/nopcommerce/order_reversal";
+
+    /// <summary>
+    /// Gets the name of the header that carries the key of the reports
+    /// </summary>
+    public static string ReportsKeyHeader => "X-Reports-Key";
+
+    /// <summary>
+    /// Gets the shortest accepted key of the reports
+    /// </summary>
+    public static int ReportsKeyMinLength => 32;
+
+    /// <summary>
+    /// Gets the route name and the path of the reports Dolibarr reads
+    /// </summary>
+    public static (string Name, string Pattern) ReportsRoute => ("Plugin.Misc.DolibarrIntegration.Reports", "dolibarr/reports/{action}");
 }

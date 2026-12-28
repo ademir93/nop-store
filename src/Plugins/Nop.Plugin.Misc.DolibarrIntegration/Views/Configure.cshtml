@@ -79,6 +79,21 @@
                     </div>
                 </div>
                 <div class="form-group row">
+                    <div class="col-md-3">
+                        <nop-label asp-for="ReportsKey" />
+                    </div>
+                    <div class="col-md-9">
+                        <nop-editor asp-for="ReportsKey" html-attributes="@(new { value = Model.ReportsKey, autocomplete = "new-password" })" />
+                        <span asp-validation-for="ReportsKey"></span>
+                        <button type="button" id="generate-reports-key" class="btn btn-secondary btn-sm mt-1">
+                            @T("Plugins.Misc.DolibarrIntegration.Configuration.Fields.ReportsKey.Generate")
+                        </button>
+                        <span id="generate-reports-key-hint" class="form-text text-muted" style="display: none">
+                            @T("Plugins.Misc.DolibarrIntegration.Configuration.Fields.ReportsKey.GenerateHint")
+                        </span>
+                    </div>
+                </div>
+                <div class="form-group row">
                     <div class="col-md-9 offset-md-3">
                         <button type="submit" name="save" class="btn btn-primary">@T("Admin.Common.Save")</button>
                         <button type="button" id="test-connection" class="btn btn-secondary">
@@ -207,6 +222,15 @@
 
 <script asp-location="Footer">
     $(function () {
+        $('#generate-reports-key').click(function () {
+            var bytes = crypto.getRandomValues(new Uint8Array(32));
+            var key = Array.from(bytes, function (value) { return value.toString(16).padStart(2, '0'); }).join('');
+
+            //shown as text once, so that it can be copied to Dolibarr
+            $('#ReportsKey').attr('type', 'text').val(key).trigger('select');
+            $('#generate-reports-key-hint').show();
+        });
+
         $('#test-connection').click(function () {
             var resultSpan = $('#test-connection-result');
             resultSpan.removeClass('text-success text-danger').text('');

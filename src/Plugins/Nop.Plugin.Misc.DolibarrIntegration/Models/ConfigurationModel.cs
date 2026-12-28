@@ -35,6 +35,10 @@ public record ConfigurationModel : BaseNopModel, ISettingsModel
     public string SizeAttributeName { get; set; }
     public bool SizeAttributeName_OverrideForStore { get; set; }
 
+    [NopResourceDisplayName("Plugins.Misc.DolibarrIntegration.Configuration.Fields.ReportsKey")]
+    [DataType(DataType.Password)]
+    public string ReportsKey { get; set; }
+
     public IList<SelectListItem> AvailableWarehouses { get; set; } = new List<SelectListItem>();
 
     public string LastSuccessfulPushOn { get; set; }
